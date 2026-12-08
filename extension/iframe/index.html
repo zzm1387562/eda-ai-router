@@ -933,50 +933,178 @@
 				return shot;
 			}
 
+			// 按封装估一个初始尺寸。只用于排位置，最后以读回的引脚包围盒为准。
+			function guessSize(text) {
+				const k = String(text || '').toUpperCase();
+				if (/LQFP|TQFP|QFP/.test(k)) {
+					const pins = Number((k.match(/(\d{2,3})/) || [])[1] || 48);
+					const side = pins >= 64 ? 320 : pins >= 44 ? 280 : 220;
+					return { w: side, h: side };
+				}
+				if (/QFN|DFN/.test(k)) return { w: 240, h: 240 };
+				if (/BGA/.test(k)) return { w: 300, h: 300 };
+				if (/SOT-23|SOT23/.test(k)) return { w: 120, h: 100 };
+				if (/SOP-8|SOIC-8|SOP8/.test(k)) return { w: 170, h: 100 };
+				if (/HC-49|HC49/.test(k)) return { w: 150, h: 100 };
+				if (/5032|3225|2520/.test(k)) return { w: 130, h: 95 };
+				if (/0603/.test(k)) return { w: 85, h: 52 };
+				if (/0805/.test(k)) return { w: 100, h: 60 };
+				if (/0402/.test(k)) return { w: 70, h: 46 };
+				if (/2\.54|HDR|排针|HEADER/.test(k)) return { w: 110, h: 260 };
+				return { w: 130, h: 85 };
+			}
+
 			// 模型算不准坐标，那就别让它算。
-			// 按位号前缀分区域，网格对齐，并且钳制在 A4 图框的安全区内。
-			// A4 图框 1170x825，右下角有标题栏，所以下边界只到 700。
+			// 分区分列，但间距由器件尺寸决定，不再是固定值——
+			// 旧版 U 类固定 150、C 类固定 70，而 LQFP48 的框有 280 高，必然叠在一起。
 			function autoLayout(items) {
-				const used = { center: 0, below: 0, left: 0, right: 0, edgeLeft: 0, edgeRight: 0, other: 0 };
-				const snap = (v) => Math.round(v / 10) * 10;
-				const fitX = (v) => snap(Math.max(80, Math.min(1090, v)));
-				const fitY = (v) => snap(Math.max(60, Math.min(700, v)));
+				const zones = {
+					center: { x: 585, y: 140, col: 0 },
+					left: { x: 285, y: 150, col: 0 },
+					right: { x: 890, y: 150, col: 0 },
+					below: { x: 585, y: 640, col: 0 },
+					edgeLeft: { x: 140, y: 190, col: 0 },
+					edgeRight: { x: 1040, y: 190, col: 0 },
+				};
+				const clampX = (v) => Math.max(90, Math.min(1080, Math.round(v / 10) * 10));
+				const clampY = (v) => Math.max(70, Math.min(700, Math.round(v / 10) * 10));
 
 				return items.map((item) => {
-					// 明确给了坐标就尊重它，只做对齐和范围钳制
 					if (Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.y))) {
-						return { ...item, x: fitX(Number(item.x)), y: fitY(Number(item.y)) };
+						return { ...item, x: clampX(Number(item.x)), y: clampY(Number(item.y)) };
 					}
 
-					const ref = String(item.ref || '').toUpperCase();
-					const head = ref.charAt(0);
-					let pos;
+					const head = String(item.ref || '').toUpperCase().charAt(0);
+					let key = 'right';
+					if (head === 'U' || head === 'I') key = 'center';
+					else if (head === 'C') key = 'left';
+					else if (head === 'R') key = 'right';
+					else if (head === 'Y' || head === 'X') key = 'below';
+					else if (head === 'J' || head === 'P') key = 'edgeLeft';
+					else if (head === 'D' || head === 'L') key = 'edgeRight';
 
-					if (head === 'U' || head === 'I') {
-						pos = { x: 585, y: 340 + used.center * 150 };
-						used.center += 1;
-					} else if (head === 'Y' || head === 'X') {
-						pos = { x: 585, y: 600 + used.below * 70 };
-						used.below += 1;
-					} else if (head === 'C') {
-						pos = { x: 320, y: 200 + used.left * 70 };
-						used.left += 1;
-					} else if (head === 'R') {
-						pos = { x: 860, y: 200 + used.right * 70 };
-						used.right += 1;
-					} else if (head === 'J' || head === 'P') {
-						pos = { x: 130, y: 240 + used.edgeLeft * 100 };
-						used.edgeLeft += 1;
-					} else if (head === 'D' || head === 'L') {
-						pos = { x: 1030, y: 240 + used.edgeRight * 90 };
-						used.edgeRight += 1;
-					} else {
-						pos = { x: 860, y: 560 + used.other * 70 };
-						used.other += 1;
+					const zone = zones[key];
+					const size = guessSize(item.keyword);
+					let x = zone.x;
+					let y = zone.y;
+
+					if (y + size.h / 2 > 700) {
+						zone.col += 1;
+						zone.y = key === 'below' ? 640 : 140;
+						const shift = zone.col * 140;
+						x = key === 'left' || key === 'edgeLeft' ? zone.x + shift : zone.x - shift;
+						y = zone.y;
 					}
 
-					return { ...item, x: fitX(pos.x), y: fitY(pos.y) };
+					zone.y = y + size.h + 45;
+					return { ...item, x: clampX(x), y: clampY(y) };
 				});
+			}
+
+			// 放完读回真实引脚包围盒，同列纵向重叠就把后面的往下推。
+			// 猜想尺寸只能排个大概，真正准的是这一步。
+			async function refineOverlaps(records) {
+				const boxes = [];
+				for (const rec of records) {
+					const pins = await rpc('eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId', [rec.id]).catch(
+						() => [],
+					);
+					const list = Array.isArray(pins) ? pins : [];
+					let box;
+					if (list.length > 0) {
+						const xs = list.map((p) => Number(p.x) || 0);
+						const ys = list.map((p) => Number(p.y) || 0);
+						const minX = Math.min.apply(null, xs);
+						const maxX = Math.max.apply(null, xs);
+						const minY = Math.min.apply(null, ys);
+						const maxY = Math.max.apply(null, ys);
+						box = { x: minX - 18, y: minY - 18, w: maxX - minX + 36, h: maxY - minY + 36 };
+					} else {
+						box = { x: rec.x - 50, y: rec.y - 40, w: 100, h: 80 };
+					}
+					boxes.push({ id: rec.id, ref: rec.ref, x: rec.x, y: rec.y, box });
+				}
+
+				const columns = [];
+				for (const item of boxes) {
+					const cx = item.box.x + item.box.w / 2;
+					let col = columns.find((c) => Math.abs(c.cx - cx) < 90);
+					if (!col) {
+						col = { cx, items: [] };
+						columns.push(col);
+					}
+					col.items.push(item);
+				}
+
+				const moves = [];
+				for (const col of columns) {
+					col.items.sort((a, b) => a.box.y - b.box.y);
+					for (let i = 1; i < col.items.length; i += 1) {
+						const prev = col.items[i - 1];
+						const cur = col.items[i];
+						const needTop = prev.box.y + prev.box.h + 30;
+						if (cur.box.y < needTop) {
+							const dy = needTop - cur.box.y;
+							cur.box.y += dy;
+							cur.y += dy;
+							moves.push({ id: cur.id, x: cur.x, y: cur.y });
+						}
+					}
+				}
+
+				if (moves.length === 0) return '';
+				await componentOp('move', { moves });
+				await wait(250);
+				return `避让调整：${moves.length} 个器件下移`;
+			}
+
+			// 按网络表连线：以第一个引脚为源，向其余引脚拉 L 形折线。
+			async function drawNets(nets, records) {
+				const pinsByRef = new Map();
+				for (const rec of records) {
+					const pins = await rpc('eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId', [rec.id]).catch(
+						() => [],
+					);
+					const map = new Map();
+					for (const pin of Array.isArray(pins) ? pins : []) {
+						map.set(String(pin.pinNumber || ''), { x: Number(pin.x) || 0, y: Number(pin.y) || 0 });
+					}
+					pinsByRef.set(rec.ref, map);
+				}
+
+				let drawn = 0;
+				let missed = 0;
+				for (const net of nets) {
+					const name = String(net.name || '');
+					const specs = Array.isArray(net.pins) ? net.pins : [];
+					const points = [];
+					for (const item of specs) {
+						const text = String(item);
+						const dot = text.lastIndexOf('.');
+						if (dot < 0) continue;
+						const ref = text.slice(0, dot);
+						const pin = text.slice(dot + 1);
+						const hit = pinsByRef.get(ref) && pinsByRef.get(ref).get(pin);
+						if (hit) points.push(hit);
+						else missed += 1;
+					}
+					if (points.length < 2) continue;
+
+					for (let i = 1; i < points.length; i += 1) {
+						const a = points[0];
+						const b = points[i];
+						const midX = Math.round((a.x + b.x) / 2 / 10) * 10;
+						const line = [
+							[a.x, a.y],
+							[midX, a.y],
+							[midX, b.y],
+							[b.x, b.y],
+						];
+						await rpc('eda.sch_PrimitiveWire.create', [line, name]).catch(() => {});
+						drawn += 1;
+					}
+				}
+				return `连线：画了 ${drawn} 段${missed ? `，${missed} 个引脚没找到` : ''}`;
 			}
 
 			// 移动和删除同样不在 eda 命名空间里，走主线程专用通道
@@ -1501,9 +1629,15 @@
 				'  四项都齐了就直接进入阶段二，绝对不要重复发表单。',
 				'  如果用户说的是一句完整需求（例如"做一块 STM32 最小系统板"），把它当成 goal 已给出，',
 				'  只补问预算、场景、焊接方式这三项。',
-				'阶段二 stage=quote：拿到需求后出选型与报价。列出器件型号、立创编号、数量、单价、小计、合计，',
-				'  并明确说明是否在预算内。这一阶段仍然不要建工程，等用户确认。',
-				'阶段三 stage=build：用户明确说"可以""开始""就这样"之后，才创建工程、放器件。',
+				'阶段二 stage=quote：出总方案。这一阶段是整个项目的骨架，必须先想清楚：',
+				'  1. 功能块怎么划分：电源、主控、晶振、复位、接口、传感，各有哪几块',
+				'  2. 主要器件清单：主控型号、连接器、传感器、电源芯片，带立创编号与单价',
+				'  3. 连接关系：谁连谁，哪些是电源、地、时钟、复位、通信',
+				'  4. 小件数量：按主要器件推出去耦电容几个、上拉电阻几个、指示灯几个',
+				'  5. 合计价格，是否在预算内',
+				'  这一阶段仍然不要建工程、不要放器件，等用户确认。',
+				'阶段三 stage=build：用户说"可以""开始"之后，才建工程、放器件、连线。',
+				'  build 里也要按这个顺序：先放主要器件，摆稳了再补小件，最后连线。',
 				'',
 				'【输出格式】只输出一个 JSON 对象，不要任何其他文字，不要 markdown 代码块：',
 				'{"stage":"ask|quote|build","reply":"给用户看的话","done":false,"form":{...},"actions":[...]}',
@@ -1541,22 +1675,23 @@
 				'__delegate -> ["wire","任务描述"]  把一块具体的活交给分工 AI，role 可选 board / component / wire。',
 				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
 				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
-				'__placeAll -> [{"items":[{"keyword":"搜索词","ref":"U1"}, ...]}]',
-				'  【常规路径，优先用这个】一次给完整张表。这些器件不会立刻落到画布上，',
-				'  而是写进放置计划，用户在虚拟工作台看清位置、点执行之后才真正放置。',
-				'  所以你一轮给完就停，不要放一个看一个，也不要追问"是否已放置"。',
-				'  【不要自己算坐标】只写 keyword 和 ref，省略 x/y，工作台按位号自动排版：',
-				'  U 中间、C 左列、R 右列、Y 下方、J/P 左缘、D/L 右缘。',
+				'__placeAll -> [{"items":[{"keyword":"搜索词","ref":"U1"}, ...], "nets":[...]}]',
+				'  【常规路径，优先用这个】一次给完整张表。代码会自动审核、搜器件、按尺寸排位置、',
+				'  逐个落笔、检查避让、再按网络表连线。落完画布上就能看到，不需要你去确认。',
+				'  一轮给完就停，不要放一个看一个。',
+				'  【放的顺序】先把主要器件摆稳：主控、连接器、传感器、电源芯片。',
+				'  这些定下来之后再放电阻、电容、指示灯这些小件，它们围着主要器件摆。',
+				'  【不要自己算坐标】只写 keyword 和 ref，省略 x/y，代码按位号和封装尺寸排：',
+				'  U 居中、C 左列、R 右列、Y 下方、J/P 左缘、D/L 右缘。',
 				'  只有用户明确要求某颗器件去某位置时才写 x/y。',
 				'  keyword 用型号或规格词（如 "STM32F103C8T6"、"100nF 0603"、"AMS1117-3.3"），',
 				'  也可以直接给立创编号（如 "C8734"），按编号精确取件最可靠。',
 				'  不要用"滤波电容""主控芯片"这种中文描述，搜出来多是命名混乱的库器件，会显示成乱码。',
-				'  可以带网络表，带了工作台就顺手连线：',
-				'  {"items":[...], "nets":[{"name":"VCC","pins":["U1.1","C1.1","C2.1"]}]}',
+				'  带网络表就连线：{"items":[...], "nets":[{"name":"VCC","pins":["U1.1","C1.1"]}]}',
 				'  pins 写成「位号.引脚号」。引脚号必须来自真实器件资料，不确定就先不写这条网络。',
 				'  网络名要有意义：VCC、GND、NRST、OSC_IN，不要用 NET1、NET2。',
-				'__place -> [{"keyword":"搜索词","ref":"U1"}]  只放一个，直接落到画布，不经过计划。',
-				'  只有"放一个看效果"才用，常规别用，慢十倍。',
+				'__place -> [{"keyword":"搜索词","ref":"U1"}]  只放一个，不审核不避让。',
+				'  只有"单独补一颗"才用，常规别用，慢十倍。',
 				'  这两条都会自动打位号，不要直接用 sch_PrimitiveComponent.create，那条路出来全是 U?。',
 				'__move -> [{"items":[{"ref":"C1","x":300,"y":200}]}]  按位号挪位置，一次可以挪多个。',
 				'__delete -> [{"refs":["C1","C2"]}]  按位号删除器件。删完相关走线会一起没。',
@@ -1612,9 +1747,8 @@
 				'放器件顺序：先放主控芯片（U1），再放它的外围（去耦电容、晶振、复位电阻），最后接口件。',
 				'每个器件都要有唯一位号：U1/U2、C1/C2、R1/R2 分别编号，不许重复，不许留空。',
 				'收尾时给一句话总结：放了几个器件、连了几条线、还有什么没做。',
-				'注意：__placeAll 只写计划，画布上当时是看不到器件的，这是正常现象。',
-				'不要因为"没看到器件出现"就再调一次，也不要自己改成 __place 一个个放。',
-				'计划交给用户在工作台确认，你的活到这一步就结束。',
+				'注意：__placeAll 会真的落到画布上，落完就能看到，不存在"等确认"这一步。',
+				'不要因为"没看到器件出现"就再调一次。若真没出现，先 __virtual 看画布，再判断是搜不到还是没落上。',
 				'',
 				'【reply 怎么写】说清当前这一步就够。不要复述历史，不要罗列检查项，',
 				'不要写「两点提醒请留意」这类套话，不要重复上一轮说过的话。',
@@ -2863,9 +2997,8 @@
 							// 批量放置：一次给出全部器件表，代码内部并发搜索、挨个落笔。
 							// 关键收益是省掉 N 轮模型调用 —— 每轮思考三五秒，
 							// 十个器件就是一分钟纯等待，动作本身反而没占多少。
-							// 批量放置改成「先出计划」：不碰画布，只把器件表写进本地，
-							// 由虚拟工作台确认后执行。
-							// 这样模型不用「放一个看一个」，一轮就能给完整张表。
+							// 原理图不再走"先出计划再确认"，直接画。
+							// 但审核仍是必经环节：说方案不行就不落笔。
 							if (method === '__placeAll') {
 								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
 								const rawItems = Array.isArray(spec.items) ? spec.items : [];
@@ -2881,24 +3014,16 @@
 									results.push({ method, ok: false, error: '器件表是空的' });
 									continue;
 								}
-								const merged = mergePlan(readPlanItems(), clean);
 
-								// 网络表可选。给了就连线，没给就只放器件。
 								const rawNets = Array.isArray(spec.nets) ? spec.nets : [];
 								const cleanNets = rawNets
 									.filter((net) => net && Array.isArray(net.pins) && net.pins.length >= 2)
-									.map((net) => ({
-										name: String(net.name || ''),
-										pins: net.pins.map(String),
-									}));
+									.map((net) => ({ name: String(net.name || ''), pins: net.pins.map(String) }));
 
-								writePlan(merged, null, cleanNets);
-
-								// 每次出计划都必须过独立审核。这是硬要求，不跳步。
 								setStatus('正在审核方案…');
 								let review;
 								try {
-									review = await runAudit(merged, userText, cleanNets);
+									review = await runAudit(clean, userText, cleanNets);
 								} catch (error) {
 									review = {
 										ok: false,
@@ -2907,19 +3032,19 @@
 										summary: '',
 									};
 								}
-								writePlan(merged, review, cleanNets);
 
-								const names = clean.map((item) => item.ref || item.keyword).join('、');
-								const issueText = review.issues.length ? ` 待确认：${review.issues.join('；')}` : ' 没发现问题。';
-								results.push({
-									method,
-									ok: true,
-									result: `计划已写入，共 ${merged.length} 个器件。审核结论 ${review.verdict}。${issueText} 这些器件没有落到画布上，需要用户在虚拟工作台点「执行计划」才会真正放置。不要重复提交同一批。`,
-								});
-								summary += `放置计划已生成（${names}），审核 ${review.verdict}：${review.issues.join('；') || '无问题'}\n`;
-								addMsg(`计划已生成并完成审核（${review.verdict}），打开虚拟工作台确认后落笔`, 'sys');
-								for (const issue of review.issues) addMsg(`审核：${issue}`, 'sys err');
-								continue;
+								if (review.verdict === 'fail') {
+									const line = `审核未通过，已拒绝落笔：${review.issues.join('；') || review.summary}`;
+									results.push({ method, ok: false, error: line });
+									summary += `${line}\n`;
+									addMsg(line, 'sys err');
+									continue;
+								}
+								for (const issue of review.issues) addMsg(`审核：${issue}`, 'sys');
+								summary += `审核通过（${review.verdict}）\n`;
+
+								// 交给下面的直接放置分支，把网络表一并带过去
+								args[0] = { ...spec, direct: true, nets: cleanNets };
 							}
 
 							// 直接放置的老路，只有显式 direct 才走。
@@ -2961,6 +3086,7 @@
 
 									// 二、按原顺序逐个落笔。EDA 的画布写入不适合并发，会打架。
 									const placed = [];
+									const records = [];
 									const failed = [];
 									for (let i = 0; i < searched.length; i += 1) {
 										const entry = searched[i];
@@ -2989,14 +3115,39 @@
 											if (ref) {
 												await setDesignator([prim.primitiveId], [ref]);
 											}
+											records.push({
+												id: prim.primitiveId,
+												ref: ref || String(entry.device.name),
+												x: Number(entry.item.x ?? 0),
+												y: Number(entry.item.y ?? 0),
+											});
 											placed.push(
-												`${ref || '未命名'} ${entry.device.name} @(${entry.item.x},${entry.item.y}) id=${prim.primitiveId}`,
+												`${ref || '未命名'} ${entry.device.name} @(${entry.item.x},${entry.item.y})`,
 											);
 											// 短停顿，让用户看得见逐个落下，又不至于拖慢
 											await wait(40);
 										} catch (error) {
 											failed.push(`${ref || entry.device.name}：${error.message}`);
 										}
+									}
+
+									// 放完按真实尺寸检查一遍，重叠就推开
+									if (records.length > 1) {
+										setStatus('正在检查避让…');
+										const avoidNote = await refineOverlaps(records);
+										if (avoidNote) {
+											addMsg(avoidNote, 'sys');
+											summary += `${avoidNote}\n`;
+										}
+									}
+
+									// 有网络表就连线
+									const nets = Array.isArray(spec.nets) ? spec.nets : [];
+									if (nets.length > 0 && records.length > 0) {
+										setStatus('正在连线…');
+										const netNote = await drawNets(nets, records);
+										addMsg(netNote, 'sys');
+										summary += `${netNote}\n`;
 									}
 
 									results.push({
@@ -4002,7 +4153,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.49.0" });
+			post('ready', { version: "0.50.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
