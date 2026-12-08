@@ -553,9 +553,18 @@
 						<option value="custom">自定义接口</option>
 					</select>
 					<input type="password" id="apiKey" placeholder="API Key" autocomplete="off" />
+					<select id="modelPreset">
+						<option value="deepseek-flash">deepseek-flash（快，便宜）</option>
+						<option value="deepseek-v4-pro">deepseek-v4-pro（更强，约 3 倍价）</option>
+						<option value="__custom">自定义模型名</option>
+					</select>
 					<input type="text" id="model" placeholder="模型名称" />
+					<label class="radio-row">
+						<input type="checkbox" id="thinking" />
+						<span>开启思考模式（更慢更贵，复杂任务才开）</span>
+					</label>
 					<input type="text" id="baseUrl" placeholder="接口地址（自定义时才需要）" />
-					<p class="hint">密钥只存本机浏览器存储，不随扩展包分发。</p>
+					<p class="hint">deepseek-chat 与 deepseek-reasoner 已于 2026-07-24 停用，现在用 deepseek-flash。</p>
 				</div>
 				<div class="group">
 					<div class="group-title">元件库来源</div>
@@ -626,7 +635,9 @@
 			const defaultConfig = {
 				provider: 'deepseek',
 				apiKey: '',
-				model: 'deepseek-chat',
+				// deepseek-chat / deepseek-reasoner 已于 2026-07-24 停用
+				model: 'deepseek-flash',
+				thinking: false,
 				baseUrl: '',
 				strength: 50,
 				libMode: 'official',
@@ -644,6 +655,15 @@
 			}
 
 			let config = readJson(CFG_KEY, defaultConfig);
+
+			// 旧配置里可能存着已停用的名字，这里做一次迁移，不然请求会直接失败
+			if (config.model === 'deepseek-chat') {
+				config.model = 'deepseek-flash';
+				config.thinking = false;
+			} else if (config.model === 'deepseek-reasoner') {
+				config.model = 'deepseek-flash';
+				config.thinking = true;
+			}
 
 			const defaultState = { conversations: [], currentId: null, projects: {} };
 			let state = readJson(STATE_KEY, defaultState);
@@ -1166,10 +1186,12 @@
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
 						body: JSON.stringify({
-							model: config.model || 'deepseek-chat',
+							model: config.model || 'deepseek-flash',
 							messages,
 							temperature: 0.3,
 							stream: false,
+							// V4 把「是否思考」收进参数，不再靠两个模型名区分
+							...(config.thinking ? { thinking: { type: 'enabled' } } : {}),
 						}),
 						signal: currentAbort.signal,
 					});
@@ -1438,10 +1460,21 @@
 			}
 
 			/* ---- 设置页 ---- */
+			const MODEL_PRESETS = ['deepseek-flash', 'deepseek-v4-pro'];
+
 			function paintSettings() {
 				$('provider').value = config.provider;
 				$('apiKey').value = config.apiKey;
-				$('model').value = config.model;
+				if (MODEL_PRESETS.includes(config.model)) {
+					$('modelPreset').value = config.model;
+					$('model').value = config.model;
+					$('model').style.display = 'none';
+				} else {
+					$('modelPreset').value = '__custom';
+					$('model').value = config.model || '';
+					$('model').style.display = 'block';
+				}
+				$('thinking').checked = Boolean(config.thinking);
 				$('baseUrl').value = config.baseUrl;
 				$('strength').value = config.strength;
 				$('strengthValue').textContent = config.strength;
@@ -1526,8 +1559,28 @@
 			}
 
 			$('provider').addEventListener('change', () => {
-				const map = { deepseek: 'deepseek-chat', openai: 'gpt-4o', custom: '' };
-				$('model').value = map[$('provider').value] || '';
+				const map = { deepseek: 'deepseek-flash', openai: 'gpt-4o', custom: '' };
+				const picked = map[$('provider').value] || '';
+				if (MODEL_PRESETS.includes(picked)) {
+					$('modelPreset').value = picked;
+					$('model').value = picked;
+					$('model').style.display = 'none';
+				} else {
+					$('modelPreset').value = '__custom';
+					$('model').value = picked;
+					$('model').style.display = 'block';
+				}
+			});
+
+			$('modelPreset').addEventListener('change', () => {
+				const picked = $('modelPreset').value;
+				if (picked === '__custom') {
+					$('model').style.display = 'block';
+					$('model').focus();
+				} else {
+					$('model').value = picked;
+					$('model').style.display = 'none';
+				}
 			});
 
 			$('strength').addEventListener('input', () => {
@@ -1537,14 +1590,16 @@
 			$('saveSettings').addEventListener('click', () => {
 				config.provider = $('provider').value;
 				config.apiKey = $('apiKey').value.trim();
-				config.model = $('model').value.trim();
+				const preset = $('modelPreset').value;
+				config.model = preset === '__custom' ? $('model').value.trim() : preset;
+				config.thinking = $('thinking').checked;
 				config.baseUrl = $('baseUrl').value.trim();
 				config.strength = Number($('strength').value);
 				const picked = document.querySelector('input[name="libMode"]:checked');
 				config.libMode = picked ? picked.value : 'official';
 				saveConfig();
 				$('settings').classList.remove('open');
-				addMsg('设置已保存', 'sys');
+				addMsg(`设置已保存，当前模型 ${config.model}${config.thinking ? '（思考模式）' : ''}`, 'sys');
 			});
 
 			$('projSearch').addEventListener('input', () => {
@@ -1631,7 +1686,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.17.0" });
+			post('ready', { version: "0.18.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
