@@ -661,6 +661,140 @@
 			});
 
 			/* ---- 输入 ---- */
+			/* ---- 模型接入 ---- */
+			// 让模型输出结构化指令，面板解析后经 eda 代理执行，结果再回灌给模型。
+			// 这就是多轮 agent 循环，不做这个只能聊天，做不了画板。
+			const SYSTEM_PROMPT = [
+				'你是嘉立创 EDA 专业版里的布线助手。用户用自然语言描述要做的板子，你负责拆成对 EDA 的操作。',
+				'',
+				'只输出一个 JSON 对象，不要输出任何其他文字，不要用 markdown 代码块：',
+				'{"reply":"给用户看的简短说明","actions":[{"method":"类名.方法名","args":[...]}]}',
+				'actions 为空数组表示只说话不动手。',
+				'',
+				'可用的 method（不带 eda. 前缀）：',
+				'dmt_Project.createProject -> [工程名]，返回 uuid',
+				'dmt_Project.openProject -> [uuid]',
+				'dmt_Project.getCurrentProjectInfo -> []',
+				'dmt_Board.createBoard -> []',
+				'dmt_Board.getAllBoardsInfo -> []',
+				'dmt_EditorControl.openDocument -> [documentUuid]',
+				'dmt_Schematic.getAllSchematicDocumentsInfo -> []',
+				'lib_Device.search -> [关键词]，返回器件数组，每项含 uuid、libraryUuid、supplierId',
+				'sch_PrimitiveComponent.create -> [{libraryUuid,uuid}, x, y, "", 0, false, true, true]',
+				'sch_PrimitiveComponent.getAllPrimitiveId -> []',
+				'',
+				'坐标单位：原理图 1 单位 = 0.01 英寸 = 0.254mm。A4 页面约 1170x825 单位，中心在 585,412。',
+				'多个器件按网格排布，间距至少 100 单位。',
+				'',
+				'绝不编造 uuid。需要 uuid 时先调用 search 或 get 类方法拿真实返回值。',
+				'上一轮的执行结果会以 user 消息形式给你，里面是真实返回，据此决定下一步。',
+			].join('\n');
+
+			function apiUrl() {
+				const base = (config.baseUrl || '').trim() || 'https://api.deepseek.com';
+				if (base.includes('/chat/completions')) return base;
+				return `${base.replace(/\/$/, '')}/chat/completions`;
+			}
+
+			async function callModel(messages) {
+				const response = await fetch(apiUrl(), {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						Authorization: `Bearer ${config.apiKey}`,
+					},
+					body: JSON.stringify({
+						model: config.model || 'deepseek-chat',
+						messages,
+						temperature: 0.3,
+						stream: false,
+					}),
+				});
+				if (!response.ok) {
+					const detail = await response.text();
+					throw new Error(`HTTP ${response.status}：${detail.slice(0, 200)}`);
+				}
+				const data = await response.json();
+				const content = data?.choices?.[0]?.message?.content;
+				if (!content) throw new Error('模型没有返回内容');
+				return content;
+			}
+
+			function parseModelJson(raw) {
+				let text = raw.trim();
+				// 模型偶尔会包代码块，剥掉
+				text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+				const start = text.indexOf('{');
+				const end = text.lastIndexOf('}');
+				if (start === -1 || end === -1) throw new Error('模型输出不是 JSON');
+				return JSON.parse(text.slice(start, end + 1));
+			}
+
+			function brief(value) {
+				const text = JSON.stringify(value);
+				if (text === undefined) return 'undefined';
+				return text.length > 600 ? `${text.slice(0, 600)}...(截断)` : text;
+			}
+
+			let busy = false;
+
+			async function runAgent(userText) {
+				if (busy) {
+					addMsg('上一个任务还在处理中', 'sys');
+					return;
+				}
+				if (!config.apiKey) {
+					addMsg('还没有填 API Key，点右上角设置填上', 'sys err');
+					$('settings').classList.add('open');
+					paintSettings();
+					return;
+				}
+
+				busy = true;
+				$('send').disabled = true;
+				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: userText }];
+
+				try {
+					for (let step = 0; step < 6; step += 1) {
+						const raw = await callModel(messages);
+						let parsed;
+						try {
+							parsed = parseModelJson(raw);
+						} catch (error) {
+							addMsg(`模型输出无法解析：${error.message}`, 'sys err');
+							break;
+						}
+
+						if (parsed.reply) addMsg(String(parsed.reply), 'bot');
+
+						const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
+						if (actions.length === 0) break;
+
+						const results = [];
+						for (const action of actions) {
+							const method = String(action.method || '');
+							const args = Array.isArray(action.args) ? action.args : [];
+							addMsg(`执行 ${method}`, 'sys');
+							try {
+								const value = await rpc(`eda.${method}`, args);
+								results.push({ method, ok: true, result: brief(value) });
+							} catch (error) {
+								results.push({ method, ok: false, error: error.message });
+								addMsg(`${method} 失败：${error.message}`, 'sys err');
+							}
+						}
+
+						messages.push({ role: 'assistant', content: raw });
+						messages.push({ role: 'user', content: `执行结果：${JSON.stringify(results)}` });
+					}
+				} catch (error) {
+					addMsg(`调用模型失败：${error.message}`, 'sys err');
+				} finally {
+					busy = false;
+					$('send').disabled = false;
+				}
+			}
+
 			function sendMessage() {
 				const text = $('input').value.trim();
 				if (!text) return;
@@ -668,9 +802,7 @@
 				$('input').value = '';
 				$('input').style.height = 'auto';
 				post('chat', { text, config: { strength: config.strength, model: config.model } });
-				setTimeout(() => {
-					addMsg('模型还没接入。现在可以直接在左下角新建工程，或用命令行操作画布。', 'bot');
-				}, 300);
+				void runAgent(text);
 			}
 
 			$('send').addEventListener('click', sendMessage);
@@ -715,7 +847,7 @@
 
 			paintSettings();
 			setConnected(false);
-			post('ready', { version: '0.7.0' });
+			post('ready', { version: "0.8.0" });
 		</script>
 	</body>
 </html>
