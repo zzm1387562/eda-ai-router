@@ -119,6 +119,13 @@ function onPanelMessage(event: MessageEvent): void {
 			void handleComponentOp(req, replyTo, 'delete');
 			break;
 		}
+		// 截图走这条：导出的 File 对象 JSON 序列化会丢内容，
+		// 必须在主线程里读成 base64 再回传。
+		case 'image': {
+			const req = message.payload as { id?: string; scope?: string };
+			void handleImage(req, replyTo);
+			break;
+		}
 		case 'diag': {
 			const req = message.payload as { id?: string };
 			replyTo?.postMessage(
@@ -175,6 +182,79 @@ async function handleDesignator(
 	try {
 		const data = await applyDesignators(req.ids ?? [], req.designators ?? []);
 		send({ id, ok: true, data, ms: Date.now() - started });
+	} catch (error) {
+		send({ id, ok: false, data: String(error), ms: Date.now() - started });
+	}
+}
+
+const B64_TABLE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** 沙箱里 btoa 不一定有，自己编码最稳。分块 join 避免大图拼字符串卡死。 */
+function bytesToBase64(bytes: Uint8Array): string {
+	const parts: string[] = [];
+	const chunk: string[] = [];
+	const len = bytes.length;
+	for (let i = 0; i < len; i += 3) {
+		const a = bytes[i];
+		const b = i + 1 < len ? bytes[i + 1] : 0;
+		const c = i + 2 < len ? bytes[i + 2] : 0;
+		chunk.push(B64_TABLE[a >> 2]);
+		chunk.push(B64_TABLE[((a & 0x03) << 4) | (b >> 4)]);
+		chunk.push(i + 1 < len ? B64_TABLE[((b & 0x0f) << 2) | (c >> 6)] : '=');
+		chunk.push(i + 2 < len ? B64_TABLE[c & 0x3f] : '=');
+		if (chunk.length >= 8192) {
+			parts.push(chunk.join(''));
+			chunk.length = 0;
+		}
+	}
+	if (chunk.length) parts.push(chunk.join(''));
+	return parts.join('');
+}
+
+/**
+ * 把画布导成 PNG 再转 base64。
+ * EDA 没有截图接口，但制造数据里开了文档导出（PNG/SVG/PDF），
+ * 这是让模型「亲眼看到板子」的唯一正路。
+ */
+async function captureCanvas(scope: string): Promise<Record<string, unknown>> {
+	const api = (eda as unknown as Record<string, Record<string, unknown>>).sch_ManufactureData;
+	if (!api || typeof api.getExportDocumentFile !== 'function') {
+		throw new Error('当前 EDA 版本没有文档导出接口');
+	}
+	const file = await (
+		api.getExportDocumentFile as (
+			name: string,
+			type: string,
+			params: Record<string, unknown>,
+			object: string,
+		) => Promise<File | undefined>
+	)(
+		`vision-${Date.now()}`,
+		'PNG',
+		{ theme: 'Black on White', lineWidth: 'Default', size: 'Original Size' },
+		scope,
+	);
+	if (!file) throw new Error('导出接口没有返回文件');
+	const buffer = await file.arrayBuffer();
+	const bytes = new Uint8Array(buffer);
+	return {
+		mime: 'image/png',
+		size: bytes.byteLength,
+		base64: bytesToBase64(bytes),
+	};
+}
+
+async function handleImage(req: { id?: string; scope?: string }, replyTo: Window | null): Promise<void> {
+	const id = String(req.id ?? '');
+	if (!id) return;
+	const started = Date.now();
+	const send = (payload: Record<string, unknown>) => {
+		replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-result', payload }, '*');
+	};
+	replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-ack', payload: { id } }, '*');
+	try {
+		const shot = await captureCanvas(String(req.scope || 'Current Schematic Page'));
+		send({ id, ok: true, data: shot, ms: Date.now() - started });
 	} catch (error) {
 		send({ id, ok: false, data: String(error), ms: Date.now() - started });
 	}
@@ -253,13 +333,14 @@ const COMMANDS: Record<string, Command> = {
 	// 工程与文档
 	'current-project': async () => eda.dmt_Project.getCurrentProjectInfo(),
 	'boards': async () => eda.dmt_Board.getAllBoardsInfo(),
-	'schematics': async () => eda.dmt_Schematic.getAllSchematicDocumentsInfo(),
+	'schematics': async () => eda.dmt_Schematic.getAllSchematicsInfo(),
 	'current-doc': async () => eda.dmt_SelectControl.getCurrentDocumentInfo(),
 
 	// 选择集：按当前文档类型分支，避免在错误文档上调错接口
 	'selected': async () => {
 		const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-		if (doc?.type === 'PCB') {
+		// EDMT_EditorDocumentType：1 原理图页，3 PCB
+		if (doc?.documentType === 3) {
 			return eda.pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId();
 		}
 		return eda.sch_SelectControl.getAllSelectedPrimitives_PrimitiveId();
@@ -301,6 +382,9 @@ const COMMANDS: Record<string, Command> = {
 		),
 
 	// 自检：确认命令表本身可用，不依赖任何文档状态
+	// 命令行调试用：把当前原理图页导成 PNG base64
+	'export-image': async (args) => captureCanvas(String(args.scope || 'Current Schematic Page')),
+
 	'ping': async () => ({
 		ok: true,
 		version: extensionConfig.version,

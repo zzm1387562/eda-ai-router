@@ -616,6 +616,11 @@
 						<input type="checkbox" id="thinking" />
 						<span>开启思考模式（更慢更贵，复杂任务才开）</span>
 					</label>
+					<input type="text" id="visionModel" placeholder="视觉模型（截图识别用）" />
+					<label class="radio-row">
+						<input type="checkbox" id="visionEvery" />
+						<span>每轮先截图再看（关掉就只按坐标判断）</span>
+					</label>
 					<input type="text" id="baseUrl" placeholder="接口地址（自定义时才需要）" />
 					<p class="hint">deepseek-chat 与 deepseek-reasoner 已于 2026-07-24 停用，现在用 deepseek-flash。</p>
 				</div>
@@ -735,6 +740,9 @@
 				// deepseek-chat / deepseek-reasoner 已于 2026-07-24 停用
 				model: 'deepseek-flash',
 				thinking: false,
+				// 只有带视觉的模型能读截图。主模型是纯文本时，看图这一轮会切到它。
+				visionModel: 'deepseek-v4-flash-vision-exp',
+				visionEvery: true,
 				baseUrl: '',
 				strength: 50,
 				reviewRounds: 3,
@@ -886,6 +894,28 @@
 						}
 					}, 20000);
 				});
+			}
+
+			// 截图通道：主线程把当前页导成 PNG、转 base64 再回传。
+			// 导出的 File 对象没法过 postMessage，所以在主线程里就转好了。
+			async function captureView() {
+				if (window.parent === window) throw new Error('不在 EDA 内运行');
+				const id = `v${++rpcSeq}`;
+				const shot = await new Promise((resolve, reject) => {
+					pendingRpc.set(id, { resolve, reject });
+					window.parent.postMessage({ source: 'eda-ai-router', type: 'image', payload: { id } }, '*');
+					setTimeout(() => {
+						if (pendingRpc.has(id)) {
+							pendingRpc.delete(id);
+							reject(new Error('截图超时'));
+						}
+					}, 45000);
+				});
+				if (!shot || !shot.base64) throw new Error('截图没有返回内容');
+				if (shot.base64.length > 9 * 1024 * 1024) {
+					throw new Error(`截图太大（约 ${Math.round(shot.size / 1024)}KB），已放弃`);
+				}
+				return shot;
 			}
 
 			// 模型算不准坐标，那就别让它算。
@@ -1479,6 +1509,10 @@
 				'器件少（一页放得下）就别拆，拆多了反而难查。',
 				'',
 				'【你的总局职责】',
+				'你每一步动手前都会自动收到一张当前画布截图。先看图，再决定做什么。',
+				'版式判断一律靠眼睛：器件有没有重叠、有没有压住走线、有没有超出图框、留白是否合理。',
+				'坐标只用来执行动作，不用来判断好坏。你给 __move 的坐标是看图得出的结论，不是算出来的。',
+				'看图上有什么就说有什么。看不清就说看不清，不要拿坐标反推画面再当成看到的。',
 				'每次回复末尾都附了一段【当前环境】，那是代码实测的真实状态，不是猜的。',
 				'里面写了当前打开的工程、本对话绑定的工程、已有几块板几张页、当前页有几个图元。',
 				'动手前先读它：已经有工程就接着做，已经有器件就接着摆，不要当成空白重头来。',
@@ -1548,6 +1582,13 @@
 
 			// 「停止」要能真中断请求，靠 looping 标志只是不再发下一轮
 			let currentAbort = null;
+
+			// 带图的那一轮必须换视觉模型：纯文本模型收到图会直接 400。
+			function visionModelName() {
+				const picked = (config.visionModel || '').trim();
+				if (picked) return picked;
+				return config.provider === 'openai' ? config.model || 'gpt-4o' : 'deepseek-v4-flash-vision-exp';
+			}
 
 			async function callModel(messages, options = {}) {
 				const agent = options.agent || resolveAgent(options.role || 'main');
@@ -1939,10 +1980,61 @@
 				const systemText = env ? `${SYSTEM_PROMPT}\n\n${envBlock(env)}` : SYSTEM_PROMPT;
 				const messages = [{ role: 'system', content: systemText }, ...trimmed];
 
+				let shotMsg = null;
+				let visionBroken = false;
+				const dropShots = () => {
+					for (let i = messages.length - 1; i >= 0; i -= 1) {
+						if (Array.isArray(messages[i].content)) messages.splice(i, 1);
+					}
+					shotMsg = null;
+				};
+
 				try {
 					for (let step = 0; step < 10; step += 1) {
 						setStatus('正在思考…');
-						const raw = await callModel(messages);
+						// 每一步动手前先截一张。模型看的是此刻的真实画面，
+						// 不是它记忆里的坐标。判断依据从数字换成图像。
+						if (config.visionEvery !== false && !visionBroken) {
+							try {
+								setStatus('正在截图…');
+								const shot = await captureView();
+								if (shotMsg) {
+									const at = messages.indexOf(shotMsg);
+									if (at >= 0) messages.splice(at, 1);
+								}
+								shotMsg = {
+									role: 'user',
+									content: [
+										{
+											type: 'text',
+											text: '这是你此刻要操作的画布截图。先看它再决定：器件有没有重叠、有没有压住线、有没有超出图框、整体位置是否合理。视觉是判断依据，坐标只作参考。',
+										},
+										{ type: 'image_url', image_url: { url: `data:${shot.mime};base64,${shot.base64}` } },
+									],
+								};
+								messages.push(shotMsg);
+							} catch (error) {
+								addMsg(`截图失败：${error.message}，本轮按坐标判断`, 'sys');
+							}
+						}
+
+						const withImage = messages.some((m) => Array.isArray(m.content));
+						let raw;
+						try {
+							raw = withImage
+								? await callModel(messages, { model: visionModelName() })
+								: await callModel(messages);
+						} catch (error) {
+							// 视觉模型没开或名字写错时，剥掉图重试一次，别让整轮白跑
+							if (withImage && /image|vision|不支持|does not support/i.test(error.message)) {
+								addMsg('视觉模型不可用，本轮改用坐标判断', 'sys');
+								visionBroken = true;
+								dropShots();
+								raw = await callModel(messages);
+							} else {
+								throw error;
+							}
+						}
 						let parsed = parseModelJson(raw);
 						if (!parsed) {
 							// 退一步：模型可能改用工具调用标记，能解析就照做
@@ -2725,6 +2817,8 @@
 					$('model').style.display = 'block';
 				}
 				$('thinking').checked = Boolean(config.thinking);
+				$('visionModel').value = config.visionModel || '';
+				$('visionEvery').checked = config.visionEvery !== false;
 				$('baseUrl').value = config.baseUrl;
 				$('strength').value = config.strength;
 				$('strengthValue').textContent = config.strength;
@@ -2852,6 +2946,8 @@
 				const preset = $('modelPreset').value;
 				config.model = preset === '__custom' ? $('model').value.trim() : preset;
 				config.thinking = $('thinking').checked;
+				config.visionModel = $('visionModel').value.trim() || 'deepseek-v4-flash-vision-exp';
+				config.visionEvery = $('visionEvery').checked;
 				config.baseUrl = $('baseUrl').value.trim();
 				config.strength = Number($('strength').value);
 				config.reviewRounds = Number($('reviewRounds').value);
@@ -2952,7 +3048,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.36.0" });
+			post('ready', { version: "0.37.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
