@@ -199,6 +199,22 @@
 				opacity: 0.45;
 				cursor: not-allowed;
 			}
+			#loopBtn {
+				padding: 8px 10px;
+				border: 1px solid var(--border);
+				border-radius: 8px;
+				background: var(--card);
+				color: var(--text);
+				font-family: inherit;
+				font-size: 12.5px;
+				cursor: pointer;
+				height: 36px;
+				white-space: nowrap;
+			}
+			#loopBtn:hover {
+				border-color: var(--accent);
+				color: var(--accent);
+			}
 			#drawer {
 				position: absolute;
 				top: 0;
@@ -480,6 +496,7 @@
 
 		<footer>
 			<textarea id="input" rows="1" placeholder="说说你要做什么板子"></textarea>
+			<button id="loopBtn" title="执行与评审交替，最多 10 轮">↻ 迭代</button>
 			<button class="primary" id="send">发送</button>
 		</footer>
 
@@ -1080,17 +1097,18 @@
 			async function runAgent(userText) {
 				if (busy) {
 					addMsg('上一个任务还在处理中', 'sys');
-					return;
+					return '';
 				}
 				if (!config.apiKey) {
 					addMsg('还没有填 API Key，点右上角设置填上', 'sys err');
 					$('settings').classList.add('open');
 					paintSettings();
-					return;
+					return '';
 				}
 
 				busy = true;
 				$('send').disabled = true;
+				let summary = '';
 				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: userText }];
 
 				try {
@@ -1102,16 +1120,20 @@
 							parsed = parseModelJson(raw);
 						} catch (error) {
 							addMsg(`模型输出无法解析：${error.message}`, 'sys err');
+							summary += `输出解析失败：${error.message}`;
 							break;
 						}
-						if (parsed.reply) addMsg(String(parsed.reply), 'bot');
+						if (parsed.reply) {
+							addMsg(String(parsed.reply), 'bot');
+							summary += `${parsed.reply}\n`;
+						}
 
-						// 阶段一：模型让用户填需求表，渲染后暂停，等用户提交再继续
 						if (parsed.form && parsed.stage !== 'build') {
 							renderForm(parsed.form, (answer) => {
 								addMsg(answer, 'user');
 								void runAgent(answer);
 							});
+							summary += '（发出了需求表单，等用户填写）';
 							break;
 						}
 
@@ -1126,12 +1148,15 @@
 							try {
 								const value = await rpc(`eda.${method}`, args);
 								results.push({ method, ok: true, result: brief(value) });
+								summary += `执行 ${method} 成功\n`;
 								if (method === 'dmt_Project.createProject' && value) {
 									bindConversationToProject(String(value), String(args[0] || '新工程'));
+									summary += `创建了工程 ${args[0]}，uuid=${value}\n`;
 								}
 							} catch (error) {
 								results.push({ method, ok: false, error: error.message });
 								addMsg(`${method} 失败：${error.message}`, 'sys err');
+								summary += `执行 ${method} 失败：${error.message}\n`;
 							}
 						}
 						setStatus('正在整理结果…');
@@ -1140,11 +1165,97 @@
 					}
 				} catch (error) {
 					addMsg(`调用模型失败：${error.message}`, 'sys err');
+					summary += `调用模型失败：${error.message}`;
 				} finally {
 					busy = false;
 					$('send').disabled = false;
 					setStatus('');
 					renderDrawer();
+				}
+				return summary || '本轮没有产生动作';
+			}
+
+			/* ---- 评审智能体：拿到执行成果后决定下一步 ---- */
+			const CRITIC_PROMPT = [
+				'你是布线项目的推进者，负责评审执行者的成果并决定下一步。',
+				'',
+				'只输出一个 JSON 对象，不要任何其他文字，不要 markdown 代码块：',
+				'{"done":false,"next":"下一步的具体需求，一句话"}',
+				'或',
+				'{"done":true,"reason":"为什么可以收工"}',
+				'',
+				'判断标准：',
+				'- 如果板上还缺关键环节（没建工程、没放主要器件、器件没连网络），就继续，next 里写清下一件事',
+				'- 如果执行者连续失败同一件事，判定 done 并说明卡在哪，不要重复提同样的要求',
+				'- 不要提出 EDA 接口做不到的事（比如自动布线，目前没有这个能力）',
+				'- 不要要求一次做太多，下一轮只推进一件事',
+			].join('\n');
+
+			async function askCritic(goal, summary, round) {
+				const messages = [
+					{ role: 'system', content: CRITIC_PROMPT },
+					{
+						role: 'user',
+						content: `原始目标：${goal}\n\n这是第 ${round} 轮。执行者刚完成：\n${summary}`,
+					},
+				];
+				const raw = await callModel(messages);
+				return parseModelJson(raw);
+			}
+
+			let looping = false;
+
+			async function runLoop(initialGoal, maxRounds) {
+				if (looping) {
+					addMsg('迭代已在运行', 'sys');
+					return;
+				}
+				if (!config.apiKey) {
+					addMsg('还没有填 API Key，点右上角设置填上', 'sys err');
+					$('settings').classList.add('open');
+					paintSettings();
+					return;
+				}
+
+				looping = true;
+				$('loopBtn').textContent = '■ 停止';
+				let goal = initialGoal;
+
+				try {
+					for (let round = 1; round <= maxRounds; round += 1) {
+						if (!looping) break;
+						addMsg(`—— 第 ${round} / ${maxRounds} 轮 ——`, 'sys');
+						const summary = await runAgent(goal);
+						if (!looping) {
+							addMsg('已手动停止', 'sys');
+							break;
+						}
+
+						setStatus(`第 ${round} 轮：评审中…`);
+						let verdict;
+						try {
+							verdict = await askCritic(goal, summary, round);
+						} catch (error) {
+							addMsg(`评审失败：${error.message}，迭代中止`, 'sys err');
+							break;
+						}
+
+						if (verdict.done) {
+							addMsg(`迭代收工：${verdict.reason || '目标已完成'}`, 'sys');
+							break;
+						}
+						const nextGoal = String(verdict.next || '').trim();
+						if (!nextGoal) {
+							addMsg('评审没给出下一步，迭代中止', 'sys');
+							break;
+						}
+						addMsg(`下一轮需求：${nextGoal}`, 'sys');
+						goal = nextGoal;
+					}
+				} finally {
+					looping = false;
+					$('loopBtn').textContent = '↻ 迭代';
+					setStatus('');
 				}
 			}
 
@@ -1276,6 +1387,30 @@
 			});
 
 			$('send').addEventListener('click', sendMessage);
+
+			$('loopBtn').addEventListener('click', () => {
+				if (looping) {
+					looping = false;
+					addMsg('已请求停止，当前这一轮跑完就收手', 'sys');
+					return;
+				}
+				const text = $('input').value.trim();
+				if (!text) {
+					addMsg('先在输入框写一句初始目标，再点迭代', 'sys');
+					return;
+				}
+				const conv = ensureConversation();
+				const hasUserMsg = conv.messages.some((m) => m.kind === 'user');
+				if (!hasUserMsg && !conv.projectUuid) {
+					conv.title = autoTitle(text);
+					$('convTitle').textContent = conv.title;
+					saveState();
+				}
+				addMsg(text, 'user', true);
+				$('input').value = '';
+				$('input').style.height = 'auto';
+				void runLoop(text, 10);
+			});
 			$('input').addEventListener('keydown', (event) => {
 				if (event.key === 'Enter' && !event.shiftKey) {
 					event.preventDefault();
@@ -1328,7 +1463,7 @@
 			setConnected(false);
 			if (state.conversations.length === 0) newConversation();
 			else renderChat();
-			post('ready', { version: "0.12.0" });
+			post('ready', { version: "0.13.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
