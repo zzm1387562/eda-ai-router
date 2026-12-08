@@ -1479,6 +1479,10 @@
 				'器件少（一页放得下）就别拆，拆多了反而难查。',
 				'',
 				'【你的总局职责】',
+				'每次回复末尾都附了一段【当前环境】，那是代码实测的真实状态，不是猜的。',
+				'里面写了当前打开的工程、本对话绑定的工程、已有几块板几张页、当前页有几个图元。',
+				'动手前先读它：已经有工程就接着做，已经有器件就接着摆，不要当成空白重头来。',
+				'只在你怀疑环境块过期时才调 __observe。',
 				'动手前先 __observe 看现状，不要在不知道画到哪的情况下瞎调接口。',
 				'委派回来的结论必须复核：型号、编号、坐标对不对，对不上就打回重问，不要照抄。',
 				'分工 AI 报 ok:false 由你判断：信息不足就补参数再委派一次，能力不够就自己做。',
@@ -1693,6 +1697,106 @@
 				return null;
 			}
 
+			// 环境读取要快，不能因为某条通道卡住就把整轮对话拖死。
+			function rpcFast(path, args, ms = 2500) {
+				return Promise.race([
+					rpc(path, args),
+					new Promise((_, reject) => setTimeout(() => reject(new Error('环境读取超时')), ms)),
+				]);
+			}
+
+			// 每轮动手前把真实状态摆给模型看。
+			// 之前它不看现有工程，一开口就 createProject，于是堆出一堆空工程。
+			async function snapshotEnv() {
+				const env = {
+					currentProject: null,
+					boundProject: currentConv()?.projectUuid || null,
+					aiProjects: [],
+					boards: 0,
+					pages: 0,
+					document: null,
+					components: 0,
+				};
+
+				try {
+					const project = await rpcFast('eda.dmt_Project.getCurrentProjectInfo', []);
+					if (project && typeof project === 'object' && project.uuid) {
+						env.currentProject = {
+							uuid: project.uuid,
+							name: project.friendlyName || project.name || '未命名',
+						};
+						const data = Array.isArray(project.data) ? project.data : [];
+						for (const item of data) {
+							if (item && item.itemType === 'Board') env.boards += 1;
+							const list = item && item.schematic && item.schematic.page;
+							if (Array.isArray(list)) env.pages += list.length;
+						}
+					}
+				} catch {
+					/* 读不到就当作没有工程，不阻断对话 */
+				}
+
+				try {
+					const doc = await rpcFast('eda.dmt_SelectControl.getCurrentDocumentInfo', []);
+					if (doc && typeof doc === 'object' && doc.uuid) {
+						env.document = { uuid: doc.uuid, type: doc.documentType };
+						const ids = await rpcFast('eda.sch_PrimitiveComponent.getAllPrimitiveId', []);
+						env.components = Array.isArray(ids) ? ids.length : 0;
+					}
+				} catch {
+					/* 同理 */
+				}
+
+				// 以前建过的工程：新对话里说"接着做那个板"时靠它找回，而不是再建一个
+				for (const [uuid, meta] of Object.entries(state.projects || {})) {
+					if (!meta || !meta.name) continue;
+					env.aiProjects.push({ uuid, name: meta.name });
+					if (env.aiProjects.length >= 8) break;
+				}
+
+				return env;
+			}
+
+			function envBlock(env) {
+				const lines = ['【当前环境（每轮由代码实测，以此为准，不要凭记忆猜）】'];
+
+				if (env.currentProject) {
+					lines.push(`当前打开的工程：${env.currentProject.name}（${env.currentProject.uuid}）`);
+					lines.push(`  里面有 ${env.boards} 块板、${env.pages} 张原理图页`);
+				} else {
+					lines.push('当前没有打开任何工程。');
+				}
+
+				if (env.document) {
+					lines.push(`当前文档 uuid：${env.document.uuid}，这一页已有 ${env.components} 个图元。`);
+				} else {
+					lines.push('当前没有打开任何原理图页。');
+				}
+
+				if (env.boundProject) {
+					lines.push(`本对话绑定工程：${env.boundProject}（就是这个对话对应的那块板，只能在这上面干活）`);
+				} else {
+					lines.push('本对话还没有绑定工程。');
+				}
+
+				if (env.aiProjects.length) {
+					lines.push('你以前建过的工程：');
+					for (const item of env.aiProjects) lines.push(`  ${item.name}（${item.uuid}）`);
+				}
+
+				lines.push('');
+				lines.push('【工程归属铁律，优先级高于用户的任何模糊说法】');
+				lines.push('1. 本对话已有绑定工程 → 先 openProject 切回去，在它里面继续做。绝对不许 createProject。');
+				lines.push('2. 本对话没有绑定工程，但上面"你以前建过的工程"里有对得上这次需求的 → openProject 打开它接着做，不要新建。');
+				lines.push('3. 只有确实没有任何已有工程符合需求时，才 createProject，而且一次只建一个。');
+				lines.push('4. 动手前先看上面几行：工程里有几块板、几张页、当前页有几个图元。已经有东西就接着做，');
+				lines.push('   不许把已有的页和器件当成不存在，重头再建一遍。');
+				lines.push('5. 用户说"再建一个工程""另做一个"这类明确要求时，才允许新建。');
+				lines.push('6. 判断不了就选"接着做已有的"，不要选"新建"。');
+
+				return lines.join('\n');
+			}
+
 			async function observeBoard() {
 				const doc = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []);
 				if (!doc || typeof doc !== 'object' || !doc.uuid) {
@@ -1822,7 +1926,18 @@
 				if (trimmed.length === 0 || trimmed[trimmed.length - 1].content !== userText) {
 					trimmed.push({ role: 'user', content: userText });
 				}
-				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...trimmed];
+				// 用户这句话是不是明确在要一个新工程。只有这种时候才放行 createProject。
+				const wantsNewProject = /新工程|新建工程|另一个工程|再建一个|再开一个|单独的工程|重开/.test(
+					String(userText || ''),
+				);
+				let env = null;
+				try {
+					env = await snapshotEnv();
+				} catch {
+					env = null;
+				}
+				const systemText = env ? `${SYSTEM_PROMPT}\n\n${envBlock(env)}` : SYSTEM_PROMPT;
+				const messages = [{ role: 'system', content: systemText }, ...trimmed];
 
 				try {
 					for (let step = 0; step < 10; step += 1) {
@@ -2200,6 +2315,54 @@
 								}
 							}
 
+							// 建工程是最容易被它滥用的动作：不看现有工程，一开口就新建，
+							// 三句话能堆出三个空工程。这里由代码判定该不该建，不靠它自觉。
+							if (method === 'dmt_Project.createProject') {
+								const wantName = String(args[0] || '').trim() || '新工程';
+								const boundUuid = currentConv()?.projectUuid;
+
+								// 情况一：对话已绑定工程 -> 拒绝新建，切回绑定工程
+								if (boundUuid && !wantsNewProject) {
+									const boundName = state.projects[boundUuid]?.name || boundUuid;
+									summary += `本对话已绑定工程 ${boundName}，已拒绝 createProject\n`;
+									results.push({
+										method,
+										ok: true,
+										result: `已拒绝新建：本对话绑定的是「${boundName}」，请在这个工程里继续。要另建新工程请让用户明说。`,
+									});
+									addMsg(`已拦住新建工程，切回「${boundName}」`, 'sys');
+									try {
+										await rpc('eda.dmt_Project.openProject', [boundUuid]);
+										summary += '已切回绑定工程\n';
+									} catch (e) {
+										summary += `切回失败：${e.message}\n`;
+									}
+									continue;
+								}
+
+								// 情况二：没绑定，但已有同名工程 -> 复用，不再新建
+								const same = Object.entries(state.projects || {}).find(
+									([, meta]) => (meta?.name || '').trim() === wantName,
+								);
+								if (same && !wantsNewProject) {
+									summary += `已有同名工程 ${wantName}，改为打开它\n`;
+									results.push({
+										method,
+										ok: true,
+										result: `已复用已有工程「${wantName}」（${same[0]}），没有新建`,
+									});
+									addMsg(`已有同名工程「${wantName}」，直接打开`, 'sys');
+									try {
+										await rpc('eda.dmt_Project.openProject', [same[0]]);
+										bindConversationToProject(same[0], wantName);
+										summary += '已打开并绑定该工程\n';
+									} catch (e) {
+										summary += `打开失败：${e.message}\n`;
+									}
+									continue;
+								}
+							}
+
 							// createProject 自带一块板，模型常画蛇添足再建一块空板。
 							// 这里直接拦掉，比靠提示词自觉可靠。
 							if (method === 'dmt_Board.createBoard') {
@@ -2230,6 +2393,16 @@
 										summary += '已自动打开该工程\n';
 									} catch (openError) {
 										summary += `自动打开失败：${openError.message}\n`;
+									}
+								}
+								// 打开了已有工程却没绑定，下一轮它又会以为是新任务再建一个。
+								// 这里补绑：一个对话只对应一个工程。
+								if (method === 'dmt_Project.openProject' && value) {
+									const openedUuid = String(args[0] || '');
+									if (openedUuid && !currentConv()?.projectUuid) {
+										const openedName = state.projects[openedUuid]?.name || '已打开工程';
+										bindConversationToProject(openedUuid, openedName);
+										summary += `已把工程 ${openedName} 绑定到本对话\n`;
 									}
 								}
 							} catch (error) {
@@ -2779,7 +2952,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.35.0" });
+			post('ready', { version: "0.36.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
