@@ -51,12 +51,12 @@ wss.on('connection', (socket, req) => {
 			return;
 		}
 
-		if (message.type === 'exec') {
-			console.log(`[hub] ${stamp()} exec a0=${message.id} len=${(message.code || '').length}`);
+		if (message.type === 'command') {
+			console.log(`[hub] ${stamp()} command ${message.name} a0=${message.id}`);
 			if (!extensionSocket || extensionSocket.readyState !== 1) {
 				socket.send(
 					JSON.stringify({
-						type: 'exec-result',
+						type: 'command-result',
 						id: message.id,
 						ok: false,
 						ms: 0,
@@ -69,10 +69,8 @@ wss.on('connection', (socket, req) => {
 			return;
 		}
 
-		if (message.type === 'exec-result') {
-			console.log(
-				`[hub] ${stamp()} result a0=${message.id} ok=${message.ok} ${message.ms}ms`,
-			);
+		if (message.type === 'command-result') {
+			console.log(`[hub] ${stamp()} result a0=${message.id} ok=${message.ok} ${message.ms}ms`);
 			for (const client of cliSockets) {
 				if (client.readyState === 1) {
 					client.send(raw.toString());

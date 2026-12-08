@@ -35,7 +35,6 @@ async function openPanel(): Promise<void> {
 			return;
 		}
 		connect();
-		// 面板刚打开时 iframe 还没挂载完，稍等再推一次状态
 		setTimeout(() => {
 			broadcast({ source: 'eda-ai-router-host', type: 'connection', payload: { connected } });
 		}, 600);
@@ -133,10 +132,56 @@ export function testBridge(): void {
 	eda.sys_Message.showToastMessage(connected ? '已连接本地服务' : '连接请求已发出，等待响应');
 }
 
-interface ExecRequest {
-	type: 'exec';
+/* ---------------- 命令表 ---------------- */
+
+/**
+ * 扩展沙箱禁用了 new Function 和 eval，动态执行代码这条路走不通，
+ * 所以操作能力通过这里的固定命令表暴露。
+ *
+ * 每条命令就是一个对 eda 接口的封装，参数从命令行传进来。
+ * 新增能力 = 在表里加一条，不是让外部塞代码进来。
+ */
+type Command = (args: Record<string, unknown>) => Promise<unknown>;
+
+const COMMANDS: Record<string, Command> = {
+	// 工程与文档
+	'current-project': async () => eda.dmt_Project.getCurrentProjectInfo(),
+	'boards': async () => eda.dmt_Board.getAllBoardsInfo(),
+	'schematics': async () => eda.dmt_Schematic.getAllSchematicDocumentsInfo(),
+	'current-doc': async () => eda.dmt_SelectControl.getCurrentDocumentInfo(),
+
+	// 选择集：按当前文档类型分支，避免在错误文档上调错接口
+	'selected': async () => {
+		const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+		if (doc?.type === 'PCB') {
+			return eda.pcb_SelectControl.getAllSelectedPrimitives_PrimitiveId();
+		}
+		return eda.sch_SelectControl.getAllSelectedPrimitives_PrimitiveId();
+	},
+
+	// 器件库
+	'lib-search': async (args) => {
+		const keyword = String(args.keyword ?? '').trim();
+		if (!keyword) {
+			throw new Error('lib-search 需要 keyword 参数');
+		}
+		return eda.lib_Device.search(keyword);
+	},
+
+	// 自检：确认命令表本身可用，不依赖任何文档状态
+	'ping': async () => ({
+		ok: true,
+		version: extensionConfig.version,
+		connected,
+		commands: Object.keys(COMMANDS).sort(),
+	}),
+};
+
+interface CommandRequest {
+	type: 'command';
 	id: string;
-	code: string;
+	name: string;
+	args?: Record<string, unknown>;
 }
 
 async function onSocketMessage(data: unknown): Promise<void> {
@@ -148,7 +193,7 @@ async function onSocketMessage(data: unknown): Promise<void> {
 			return;
 		}
 	}
-	const message = payload as { type?: string; id?: string; code?: string } | null;
+	const message = payload as { type?: string } | null;
 	if (!message) {
 		return;
 	}
@@ -158,27 +203,20 @@ async function onSocketMessage(data: unknown): Promise<void> {
 		return;
 	}
 
-	if (message.type === 'exec') {
-		const request = message as ExecRequest;
-		await runExec(request);
+	if (message.type === 'command') {
+		await runCommand(message as CommandRequest);
 	}
 }
 
-/**
- * 执行外部送来的代码。这是「操作任何东西」的入口：
- * 调用方在本地命令行走 tools/eda-cli.mjs，把 eda.* 调用当脚本发进来。
- *
- * 用 Function 构造而不是 eval，作用域更干净。
- * 代码体包在 async 里，所以可以 await eda 的异步接口。
- */
-async function runExec(request: ExecRequest): Promise<void> {
+async function runCommand(request: CommandRequest): Promise<void> {
 	const started = Date.now();
+	const handler = COMMANDS[request.name];
+	if (!handler) {
+		reply(request.id, false, `未知命令：${request.name}`, Date.now() - started);
+		return;
+	}
 	try {
-		const factory = new Function(
-			'eda',
-			`return (async () => {\n${request.code}\n})();`,
-		) as (edaApi: unknown) => Promise<unknown>;
-		const result = await factory(eda);
+		const result = await handler(request.args ?? {});
 		reply(request.id, true, serialize(result), Date.now() - started);
 	} catch (error) {
 		reply(request.id, false, String(error), Date.now() - started);
@@ -194,10 +232,7 @@ function serialize(value: unknown): unknown {
 }
 
 function reply(id: string, ok: boolean, data: unknown, ms: number): void {
-	eda.sys_WebSocket.send(
-		WS_ID,
-		JSON.stringify({ type: 'exec-result', id, ok, data, ms }),
-	);
+	eda.sys_WebSocket.send(WS_ID, JSON.stringify({ type: 'command-result', id, ok, data, ms }));
 }
 
 export function about(): void {
