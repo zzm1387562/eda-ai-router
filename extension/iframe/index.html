@@ -49,6 +49,10 @@
 				margin: 0;
 				font-size: 14px;
 				font-weight: 500;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+				max-width: 250px;
 			}
 			.dot {
 				display: inline-block;
@@ -79,7 +83,6 @@
 			.btn-icon:hover {
 				border-color: var(--accent);
 			}
-
 			#chat {
 				flex: 1;
 				overflow-y: auto;
@@ -119,8 +122,6 @@
 			.msg.sys.err {
 				color: var(--err);
 			}
-
-			/* 绿色状态条：执行动作时告诉用户现在在干什么 */
 			#statusbar {
 				display: none;
 				padding: 7px 12px;
@@ -155,7 +156,6 @@
 					opacity: 1;
 				}
 			}
-
 			footer {
 				padding: 10px 12px;
 				border-top: 1px solid var(--border);
@@ -199,14 +199,12 @@
 				opacity: 0.45;
 				cursor: not-allowed;
 			}
-
-			/* 抽屉：工程列表 */
 			#drawer {
 				position: absolute;
 				top: 0;
 				left: 0;
 				bottom: 0;
-				width: 210px;
+				width: 230px;
 				background: #1a1e24;
 				border-right: 1px solid var(--border);
 				transform: translateX(-100%);
@@ -219,7 +217,7 @@
 				transform: translateX(0);
 			}
 			.drawer-head {
-				padding: 12px;
+				padding: 10px 12px;
 				border-bottom: 1px solid var(--border);
 				display: flex;
 				justify-content: space-between;
@@ -227,12 +225,29 @@
 				font-size: 12px;
 				color: var(--muted);
 			}
-			#projectList {
+			.tabs {
+				display: flex;
+				border-bottom: 1px solid var(--border);
+			}
+			.tab {
+				flex: 1;
+				text-align: center;
+				padding: 8px 0;
+				font-size: 12.5px;
+				color: var(--muted);
+				cursor: pointer;
+				border-bottom: 2px solid transparent;
+			}
+			.tab.active {
+				color: var(--accent);
+				border-bottom-color: var(--accent);
+			}
+			#drawerBody {
 				flex: 1;
 				overflow-y: auto;
 				padding: 6px;
 			}
-			.proj {
+			.row-item {
 				padding: 8px 9px;
 				border-radius: 6px;
 				cursor: pointer;
@@ -240,17 +255,36 @@
 				font-size: 12.5px;
 				border: 1px solid transparent;
 			}
-			.proj:hover {
+			.row-item:hover {
 				background: var(--card);
 				border-color: var(--border);
 			}
-			.proj .sub {
+			.row-item.active {
+				background: var(--card);
+				border-color: var(--accent);
+			}
+			.row-item .sub {
 				display: block;
 				font-size: 11px;
 				color: var(--muted);
 				margin-top: 2px;
 			}
-			#newProjectBtn {
+			.agents {
+				margin: 0 0 6px 8px;
+				padding-left: 8px;
+				border-left: 1px solid var(--border);
+			}
+			.agent {
+				font-size: 11.5px;
+				color: var(--muted);
+				padding: 2px 0;
+				display: flex;
+				justify-content: space-between;
+			}
+			.agent .tag {
+				color: var(--ok);
+			}
+			#drawerAction {
 				margin: 8px;
 				padding: 8px;
 				border: 1px dashed var(--border);
@@ -261,12 +295,10 @@
 				font-size: 12.5px;
 				font-family: inherit;
 			}
-			#newProjectBtn:hover {
+			#drawerAction:hover {
 				border-color: var(--accent);
 			}
-
-			/* 设置页 */
-			#settings {
+			.overlay {
 				position: absolute;
 				inset: 0;
 				background: var(--bg);
@@ -274,17 +306,17 @@
 				flex-direction: column;
 				z-index: 30;
 			}
-			#settings.open {
+			.overlay.open {
 				display: flex;
 			}
-			.set-head {
+			.overlay-head {
 				padding: 10px 12px;
 				border-bottom: 1px solid var(--border);
 				display: flex;
 				justify-content: space-between;
 				align-items: center;
 			}
-			.set-body {
+			.overlay-body {
 				flex: 1;
 				overflow-y: auto;
 				padding: 12px;
@@ -373,42 +405,68 @@
 				font-size: 11px;
 				color: var(--muted);
 			}
+			#ctxMenu {
+				position: absolute;
+				display: none;
+				min-width: 130px;
+				background: var(--card);
+				border: 1px solid var(--border);
+				border-radius: 7px;
+				padding: 4px;
+				z-index: 40;
+				box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+			}
+			#ctxMenu.open {
+				display: block;
+			}
+			#ctxMenu div {
+				padding: 6px 10px;
+				border-radius: 5px;
+				font-size: 12.5px;
+				cursor: pointer;
+			}
+			#ctxMenu div:hover {
+				background: var(--border);
+			}
 		</style>
 	</head>
 	<body>
 		<header>
-			<h1>AI 布线助手</h1>
+			<h1 id="convTitle">AI 布线助手</h1>
 			<div>
 				<span class="dot" id="dot"></span>
-				<button class="btn-icon" id="openDrawer" title="工程">☰</button>
+				<button class="btn-icon" id="openDrawer" title="工程与对话">☰</button>
 				<button class="btn-icon" id="openSettings" title="设置">⚙</button>
 			</div>
 		</header>
 
 		<div id="chat"></div>
-
 		<div id="statusbar"><span class="pulse"></span><span id="statusText"></span></div>
 
 		<footer>
-			<textarea id="input" rows="1" placeholder="说说你要做什么板子，或直接说「新建工程」"></textarea>
+			<textarea id="input" rows="1" placeholder="说说你要做什么板子"></textarea>
 			<button class="primary" id="send">发送</button>
 		</footer>
 
 		<aside id="drawer">
 			<div class="drawer-head">
-				<span>我的工程</span>
+				<span>AI 布线助手</span>
 				<button class="btn-icon" id="closeDrawer">×</button>
 			</div>
-			<div id="projectList"></div>
-			<button id="newProjectBtn">+ 新建工程</button>
+			<div class="tabs">
+				<div class="tab active" data-tab="chat">对话</div>
+				<div class="tab" data-tab="project">工程</div>
+			</div>
+			<div id="drawerBody"></div>
+			<button id="drawerAction">+ 新建对话</button>
 		</aside>
 
-		<section id="settings">
-			<div class="set-head">
+		<section id="settings" class="overlay">
+			<div class="overlay-head">
 				<span>设置</span>
 				<button class="btn-icon" id="closeSettings">×</button>
 			</div>
-			<div class="set-body">
+			<div class="overlay-body">
 				<div class="group">
 					<div class="group-title">模型接入</div>
 					<select id="provider">
@@ -421,7 +479,6 @@
 					<input type="text" id="baseUrl" placeholder="接口地址（自定义时才需要）" />
 					<p class="hint">密钥只存本机浏览器存储，不随扩展包分发。</p>
 				</div>
-
 				<div class="group">
 					<div class="group-title">元件库来源</div>
 					<label class="radio-row">
@@ -435,9 +492,8 @@
 					<div id="libList"></div>
 					<p class="hint" id="libHint">选择自定义后，会列出你 EDA 里已安装的库。</p>
 				</div>
-
 				<div class="group">
-					<div class="group-title">布线强度</div>
+					<div class="group-title">默认布线强度</div>
 					<div class="slider-head">
 						<span>允许绕路与重布的程度</span>
 						<b id="strengthValue">50</b>
@@ -445,16 +501,51 @@
 					<input type="range" id="strength" min="0" max="100" step="5" value="50" />
 					<div class="scale"><span>保守</span><span>均衡</span><span>激进</span></div>
 				</div>
-
 				<button class="primary" id="saveSettings" style="width: 100%">保存设置</button>
 			</div>
 		</section>
 
+		<section id="projSettings" class="overlay">
+			<div class="overlay-head">
+				<span id="projSettingsTitle">工程设置</span>
+				<button class="btn-icon" id="closeProjSettings">×</button>
+			</div>
+			<div class="overlay-body">
+				<div class="group">
+					<div class="group-title">智能体数量</div>
+					<div class="slider-head">
+						<span>分区并行的人数</span>
+						<b id="agentCountValue">3</b>
+					</div>
+					<input type="range" id="agentCount" min="1" max="6" step="1" value="3" />
+					<div class="scale"><span>1</span><span>6</span></div>
+					<p class="hint">调度层目前是单线程，这个数字先只影响列表展示与后续分配。</p>
+				</div>
+				<div class="group">
+					<div class="group-title">布线强度</div>
+					<div class="slider-head">
+						<span>该工程独立设置</span>
+						<b id="projStrengthValue">50</b>
+					</div>
+					<input type="range" id="projStrength" min="0" max="100" step="5" value="50" />
+					<div class="scale"><span>保守</span><span>均衡</span><span>激进</span></div>
+				</div>
+				<button class="primary" id="saveProjSettings" style="width: 100%">保存</button>
+			</div>
+		</section>
+
+		<div id="ctxMenu">
+			<div data-act="open">打开工程</div>
+			<div data-act="setting">工程设置</div>
+			<div data-act="delete">从列表移除</div>
+		</div>
+
 		<script>
 			const $ = (id) => document.getElementById(id);
-			const STORE_KEY = 'eda-ai-router.config.v2';
+			const CFG_KEY = 'eda-ai-router.config.v2';
+			const STATE_KEY = 'eda-ai-router.state.v1';
 
-			const defaults = {
+			const defaultConfig = {
 				provider: 'deepseek',
 				apiKey: '',
 				model: 'deepseek-chat',
@@ -464,19 +555,31 @@
 				libUuids: [],
 			};
 
-			function loadConfig() {
+			function readJson(key, fallback) {
 				try {
-					return Object.assign({}, defaults, JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
+					const raw = localStorage.getItem(key);
+					if (!raw) return Object.assign({}, fallback);
+					return Object.assign({}, fallback, JSON.parse(raw));
 				} catch {
-					return Object.assign({}, defaults);
+					return Object.assign({}, fallback);
 				}
 			}
-			function saveConfig(state) {
-				localStorage.setItem(STORE_KEY, JSON.stringify(state));
-			}
-			let config = loadConfig();
 
-			/* ---- eda 代理：跨域拿不到对象，就把调用转发给主线程执行 ---- */
+			let config = readJson(CFG_KEY, defaultConfig);
+
+			const defaultState = { conversations: [], currentId: null, projects: {} };
+			let state = readJson(STATE_KEY, defaultState);
+			if (!Array.isArray(state.conversations)) state.conversations = [];
+			if (!state.projects || typeof state.projects !== 'object') state.projects = {};
+
+			function saveConfig() {
+				localStorage.setItem(CFG_KEY, JSON.stringify(config));
+			}
+			function saveState() {
+				localStorage.setItem(STATE_KEY, JSON.stringify(state));
+			}
+
+			/* ---- eda 代理 ---- */
 			const pendingRpc = new Map();
 			let rpcSeq = 0;
 
@@ -514,20 +617,80 @@
 			}
 			const eda = makeEdaProxy('eda');
 
-			/* ---- 对话 ---- */
-			function addMsg(text, kind) {
+			/* ---- 会话 ---- */
+			function currentConv() {
+				return state.conversations.find((c) => c.id === state.currentId) || null;
+			}
+
+			function newConversation() {
+				const conv = {
+					id: `c${Date.now()}`,
+					title: `新建对话 ${state.conversations.length + 1}`,
+					projectUuid: null,
+					messages: [],
+					createdAt: Date.now(),
+				};
+				state.conversations.push(conv);
+				state.currentId = conv.id;
+				saveState();
+				renderChat();
+				renderDrawer();
+				return conv;
+			}
+
+			function ensureConversation() {
+				return currentConv() || newConversation();
+			}
+
+			function autoTitle(text) {
+				const clean = String(text).replace(/\s+/g, ' ').trim();
+				return clean.length > 16 ? `${clean.slice(0, 16)}…` : clean || '新对话';
+			}
+
+			function addMsg(text, kind, silent) {
+				const conv = ensureConversation();
+				conv.messages.push({ text, kind, ts: Date.now() });
+				saveState();
+				paintMsg(text, kind);
+				if (!silent) renderDrawer();
+			}
+
+			function paintMsg(text, kind) {
 				const box = document.createElement('div');
 				box.className = `msg ${kind}`;
 				box.textContent = text;
 				$('chat').appendChild(box);
 				$('chat').scrollTop = $('chat').scrollHeight;
-				return box;
 			}
 
-			// 面板脚本文本会被拼进 HTML，标签用 unicode 转义避免被当成真标签
-			addMsg('你好，我是布线助手。可以在左下角打开工程列表，右上角设置里填模型密钥和元件库。', 'bot');
+			function renderChat() {
+				$('chat').innerHTML = '';
+				const conv = currentConv();
+				if (!conv) {
+					paintMsg('你好，我是布线助手。直接说要做什么板子，或者点 ☰ 看历史和工程。', 'bot');
+					$('convTitle').textContent = 'AI 布线助手';
+					return;
+				}
+				for (const msg of conv.messages) paintMsg(msg.text, msg.kind);
+				$('convTitle').textContent = conv.title;
+			}
 
-			/* ---- 绿色状态条 ---- */
+			function bindConversationToProject(uuid, name) {
+				const conv = ensureConversation();
+				conv.projectUuid = uuid;
+				conv.title = name;
+				const old = state.projects[uuid] || {};
+				state.projects[uuid] = {
+					name,
+					agents: old.agents ?? 3,
+					strength: old.strength ?? config.strength,
+					createdAt: Date.now(),
+				};
+				saveState();
+				$('convTitle').textContent = name;
+			}
+
+			/* ---- 状态条 ---- */
 			function setStatus(text) {
 				const bar = $('statusbar');
 				if (!text) {
@@ -554,98 +717,346 @@
 
 			function describeAction(method, args) {
 				const fn = ACTION_TEXT[method];
-				if (fn) return fn(args);
-				return `正在执行 ${method}`;
+				return fn ? fn(args) : `正在执行 ${method}`;
 			}
 
-			/* ---- 工程列表 ---- */
-			let projectsLoaded = false;
+			/* ---- 抽屉 ---- */
+			let drawerTab = 'chat';
 
-			async function loadProjects() {
-				$('projectList').innerHTML = '<div class="proj"><span class="sub">读取中...</span></div>';
+			function renderDrawer() {
+				const body = $('drawerBody');
+				body.innerHTML = '';
+				$('drawerAction').textContent =
+					drawerTab === 'chat' ? '+ 新建对话' : '+ 新建工程（在对话里说）';
+
+				if (drawerTab === 'chat') {
+					const list = [...state.conversations].reverse();
+					if (list.length === 0) {
+						body.innerHTML = '<div class="row-item"><span class="sub">还没有对话</span></div>';
+						return;
+					}
+					for (const conv of list) {
+						const row = document.createElement('div');
+						row.className = `row-item${conv.id === state.currentId ? ' active' : ''}`;
+						const title = document.createElement('span');
+						title.textContent = conv.title;
+						const sub = document.createElement('span');
+						sub.className = 'sub';
+						sub.textContent = `${conv.messages.length} 条消息${conv.projectUuid ? ' · 已绑定工程' : ''}`;
+						row.appendChild(title);
+						row.appendChild(sub);
+						row.addEventListener('click', () => {
+							state.currentId = conv.id;
+							saveState();
+							renderChat();
+							renderDrawer();
+							$('drawer').classList.remove('open');
+						});
+						body.appendChild(row);
+					}
+					return;
+				}
+
+				void loadProjectsInto(body);
+			}
+
+			async function loadProjectsInto(body) {
+				body.innerHTML = '<div class="row-item"><span class="sub">读取中...</span></div>';
 				try {
 					const teams = (await eda.dmt_Team.getAllTeamsInfo()) || [];
-					const items = [];
+					const found = [];
 					for (const team of teams) {
 						const uuids = (await eda.dmt_Project.getAllProjectsUuid(team.uuid)) || [];
 						for (const uuid of uuids) {
+							if (!state.projects[uuid]) continue;
 							const info = await eda.dmt_Project.getProjectInfo(uuid);
 							if (!info) continue;
-							items.push({ uuid, name: info.friendlyName || info.name || uuid, team: team.friendlyName || team.name || '' });
+							found.push({ uuid, name: info.friendlyName || state.projects[uuid].name || uuid });
 						}
 					}
-					renderProjects(items);
-					projectsLoaded = true;
+					body.innerHTML = '';
+					if (found.length === 0) {
+						body.innerHTML =
+							'<div class="row-item"><span class="sub">还没有 AI 创建的工程。在对话里让它建一个。</span></div>';
+						return;
+					}
+					for (const item of found) body.appendChild(buildProjectRow(item));
 				} catch (error) {
-					$('projectList').innerHTML = '';
-					addMsg(`读取工程列表失败：${error.message}`, 'sys err');
+					body.innerHTML = '';
+					addMsg(`读取工程失败：${error.message}`, 'sys err');
 				}
 			}
 
-			function renderProjects(items) {
-				const box = $('projectList');
-				box.innerHTML = '';
-				if (items.length === 0) {
-					box.innerHTML = '<div class="proj"><span class="sub">还没有工程</span></div>';
-					return;
+			function buildProjectRow(item) {
+				const meta = state.projects[item.uuid] || { agents: 3, strength: config.strength };
+				const wrap = document.createElement('div');
+				const row = document.createElement('div');
+				row.className = 'row-item';
+				const name = document.createElement('span');
+				name.textContent = item.name;
+				const sub = document.createElement('span');
+				sub.className = 'sub';
+				sub.textContent = `${meta.agents} 个智能体 · 强度 ${meta.strength}`;
+				row.appendChild(name);
+				row.appendChild(sub);
+
+				const agents = document.createElement('div');
+				agents.className = 'agents';
+				agents.style.display = 'none';
+				for (let i = 1; i <= meta.agents; i += 1) {
+					const line = document.createElement('div');
+					line.className = 'agent';
+					const label = document.createElement('span');
+					label.textContent = `区智能体 ${i}`;
+					const tag = document.createElement('span');
+					tag.className = 'tag';
+					tag.textContent = '待命';
+					line.appendChild(label);
+					line.appendChild(tag);
+					agents.appendChild(line);
 				}
-				for (const item of items) {
-					const row = document.createElement('div');
-					row.className = 'proj';
-					const name = document.createElement('span');
-					name.textContent = item.name;
-					const sub = document.createElement('span');
-					sub.className = 'sub';
-					sub.textContent = item.team;
-					row.appendChild(name);
-					row.appendChild(sub);
-					row.addEventListener('click', () => {
-						void openProject(item.uuid, item.name);
-					});
-					box.appendChild(row);
-				}
+
+				row.addEventListener('click', () => {
+					agents.style.display = agents.style.display === 'none' ? 'block' : 'none';
+				});
+				row.addEventListener('contextmenu', (event) => {
+					event.preventDefault();
+					showContextMenu(event, item.uuid, item.name);
+				});
+
+				wrap.appendChild(row);
+				wrap.appendChild(agents);
+				return wrap;
 			}
+
+			/* ---- 右键菜单 ---- */
+			let ctxTarget = null;
+
+			function showContextMenu(event, uuid, name) {
+				ctxTarget = { uuid, name };
+				const menu = $('ctxMenu');
+				menu.classList.add('open');
+				const rect = document.body.getBoundingClientRect();
+				menu.style.left = `${Math.max(4, Math.min(event.clientX - rect.left, rect.width - 150))}px`;
+				menu.style.top = `${Math.max(4, Math.min(event.clientY - rect.top, rect.height - 110))}px`;
+			}
+
+			document.addEventListener('click', () => $('ctxMenu').classList.remove('open'));
+
+			$('ctxMenu').addEventListener('click', (event) => {
+				const act = event.target.dataset.act;
+				if (!act || !ctxTarget) return;
+				const target = ctxTarget;
+				$('ctxMenu').classList.remove('open');
+				if (act === 'open') void openProject(target.uuid, target.name);
+				if (act === 'setting') openProjectSettings(target.uuid, target.name);
+				if (act === 'delete') removeProject(target.uuid, target.name);
+			});
 
 			async function openProject(uuid, name) {
-				addMsg(`打开工程：${name}`, 'sys');
+				addMsg(`正在打开工程：${name}`, 'sys');
 				try {
 					const ok = await eda.dmt_Project.openProject(uuid);
 					addMsg(ok ? `已打开 ${name}` : `打开失败：${name}`, ok ? 'sys' : 'sys err');
-					if (ok) $('drawer').classList.remove('open');
+					$('drawer').classList.remove('open');
 				} catch (error) {
 					addMsg(`打开失败：${error.message}`, 'sys err');
 				}
 			}
 
-			async function createProject(name) {
-				addMsg(`新建工程：${name}`, 'sys');
+			function removeProject(uuid, name) {
+				delete state.projects[uuid];
+				saveState();
+				addMsg(`已从列表移除：${name}（工程本身未删除）`, 'sys');
+				renderDrawer();
+			}
+
+			/* ---- 工程设置 ---- */
+			let projSettingsTarget = null;
+
+			function openProjectSettings(uuid, name) {
+				projSettingsTarget = uuid;
+				const meta = state.projects[uuid] || { agents: 3, strength: config.strength };
+				$('projSettingsTitle').textContent = name;
+				$('agentCount').value = meta.agents;
+				$('agentCountValue').textContent = meta.agents;
+				$('projStrength').value = meta.strength;
+				$('projStrengthValue').textContent = meta.strength;
+				$('projSettings').classList.add('open');
+			}
+
+			$('agentCount').addEventListener('input', () => {
+				$('agentCountValue').textContent = $('agentCount').value;
+			});
+			$('projStrength').addEventListener('input', () => {
+				$('projStrengthValue').textContent = $('projStrength').value;
+			});
+			$('saveProjSettings').addEventListener('click', () => {
+				if (!projSettingsTarget) return;
+				const meta = state.projects[projSettingsTarget] || { name: '未命名' };
+				meta.agents = Number($('agentCount').value);
+				meta.strength = Number($('projStrength').value);
+				state.projects[projSettingsTarget] = meta;
+				saveState();
+				$('projSettings').classList.remove('open');
+				addMsg(`工程设置已保存：${meta.agents} 个智能体，强度 ${meta.strength}`, 'sys');
+				renderDrawer();
+			});
+			$('closeProjSettings').addEventListener('click', () =>
+				$('projSettings').classList.remove('open'),
+			);
+
+			/* ---- 模型 ---- */
+			const SYSTEM_PROMPT = [
+				'你是嘉立创 EDA 专业版里的布线助手。用户用自然语言描述要做的板子，你负责拆成对 EDA 的操作。',
+				'',
+				'只输出一个 JSON 对象，不要输出任何其他文字，不要用 markdown 代码块：',
+				'{"reply":"给用户看的简短说明","actions":[{"method":"类名.方法名","args":[...]}]}',
+				'actions 为空数组表示只说话不动手。',
+				'',
+				'可用的 method（不带 eda. 前缀）：',
+				'dmt_Project.createProject -> [工程名]，返回 uuid',
+				'dmt_Project.openProject -> [uuid]',
+				'dmt_Project.getCurrentProjectInfo -> []',
+				'dmt_Board.createBoard -> []',
+				'dmt_Board.getAllBoardsInfo -> []',
+				'dmt_EditorControl.openDocument -> [documentUuid]',
+				'dmt_Schematic.getAllSchematicDocumentsInfo -> []',
+				'lib_Device.search -> [关键词]，返回器件数组，每项含 uuid、libraryUuid、supplierId',
+				'sch_PrimitiveComponent.create -> [{libraryUuid,uuid}, x, y, "", 0, false, true, true]',
+				'sch_PrimitiveComponent.getAllPrimitiveId -> []',
+				'',
+				'坐标单位：原理图 1 单位 = 0.01 英寸 = 0.254mm。A4 页面约 1170x825 单位，中心在 585,412。',
+				'多个器件按网格排布，间距至少 100 单位。',
+				'',
+				'绝不编造 uuid。需要 uuid 时先调用 search 或 get 类方法拿真实返回值。',
+				'上一轮的执行结果会以 user 消息形式给你，里面是真实返回，据此决定下一步。',
+			].join('\n');
+
+			function apiUrl() {
+				const base = (config.baseUrl || '').trim() || 'https://api.deepseek.com';
+				if (base.includes('/chat/completions')) return base;
+				return `${base.replace(/\/$/, '')}/chat/completions`;
+			}
+
+			async function callModel(messages) {
+				const response = await fetch(apiUrl(), {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+					body: JSON.stringify({
+						model: config.model || 'deepseek-chat',
+						messages,
+						temperature: 0.3,
+						stream: false,
+					}),
+				});
+				if (!response.ok) {
+					const detail = await response.text();
+					throw new Error(`HTTP ${response.status}：${detail.slice(0, 200)}`);
+				}
+				const data = await response.json();
+				const content = data?.choices?.[0]?.message?.content;
+				if (!content) throw new Error('模型没有返回内容');
+				return content;
+			}
+
+			function parseModelJson(raw) {
+				let text = String(raw).trim();
+				text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+				const start = text.indexOf('{');
+				const end = text.lastIndexOf('}');
+				if (start === -1 || end === -1) throw new Error('模型输出不是 JSON');
+				return JSON.parse(text.slice(start, end + 1));
+			}
+
+			function brief(value) {
+				const text = JSON.stringify(value);
+				if (text === undefined) return 'undefined';
+				return text.length > 600 ? `${text.slice(0, 600)}...(截断)` : text;
+			}
+
+			let busy = false;
+
+			async function runAgent(userText) {
+				if (busy) {
+					addMsg('上一个任务还在处理中', 'sys');
+					return;
+				}
+				if (!config.apiKey) {
+					addMsg('还没有填 API Key，点右上角设置填上', 'sys err');
+					$('settings').classList.add('open');
+					paintSettings();
+					return;
+				}
+
+				busy = true;
+				$('send').disabled = true;
+				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: userText }];
+
 				try {
-					const uuid = await eda.dmt_Project.createProject(name);
-					if (!uuid) {
-						addMsg('创建失败，接口没有返回 uuid', 'sys err');
-						return;
+					for (let step = 0; step < 6; step += 1) {
+						setStatus('正在思考…');
+						const raw = await callModel(messages);
+						let parsed;
+						try {
+							parsed = parseModelJson(raw);
+						} catch (error) {
+							addMsg(`模型输出无法解析：${error.message}`, 'sys err');
+							break;
+						}
+						if (parsed.reply) addMsg(String(parsed.reply), 'bot');
+
+						const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
+						if (actions.length === 0) break;
+
+						const results = [];
+						for (const action of actions) {
+							const method = String(action.method || '');
+							const args = Array.isArray(action.args) ? action.args : [];
+							setStatus(describeAction(method, args));
+							try {
+								const value = await rpc(`eda.${method}`, args);
+								results.push({ method, ok: true, result: brief(value) });
+								if (method === 'dmt_Project.createProject' && value) {
+									bindConversationToProject(String(value), String(args[0] || '新工程'));
+								}
+							} catch (error) {
+								results.push({ method, ok: false, error: error.message });
+								addMsg(`${method} 失败：${error.message}`, 'sys err');
+							}
+						}
+						setStatus('正在整理结果…');
+						messages.push({ role: 'assistant', content: raw });
+						messages.push({ role: 'user', content: `执行结果：${JSON.stringify(results)}` });
 					}
-					await eda.dmt_Project.openProject(uuid);
-					addMsg(`已创建并打开：${name}`, 'sys');
-					await loadProjects();
 				} catch (error) {
-					addMsg(`创建失败：${error.message}`, 'sys err');
+					addMsg(`调用模型失败：${error.message}`, 'sys err');
+				} finally {
+					busy = false;
+					$('send').disabled = false;
+					setStatus('');
+					renderDrawer();
 				}
 			}
 
-			$('newProjectBtn').addEventListener('click', () => {
-				const name = window.prompt('新工程名字', 'AI-Project');
-				if (name) void createProject(name.trim());
-			});
+			function sendMessage() {
+				const text = $('input').value.trim();
+				if (!text) return;
+				const conv = ensureConversation();
+				const hasUserMsg = conv.messages.some((m) => m.kind === 'user');
+				if (!hasUserMsg && !conv.projectUuid) {
+					conv.title = autoTitle(text);
+					$('convTitle').textContent = conv.title;
+					saveState();
+				}
+				addMsg(text, 'user', true);
+				$('input').value = '';
+				$('input').style.height = 'auto';
+				post('chat', { text, config: { strength: config.strength, model: config.model } });
+				void runAgent(text);
+			}
 
-			/* ---- 抽屉 ---- */
-			$('openDrawer').addEventListener('click', () => {
-				$('drawer').classList.add('open');
-				if (!projectsLoaded) void loadProjects();
-			});
-			$('closeDrawer').addEventListener('click', () => $('drawer').classList.remove('open'));
-
-			/* ---- 设置 ---- */
+			/* ---- 设置页 ---- */
 			function paintSettings() {
 				$('provider').value = config.provider;
 				$('apiKey').value = config.apiKey;
@@ -694,6 +1105,32 @@
 				}
 			}
 
+			/* ---- 事件 ---- */
+			$('openDrawer').addEventListener('click', () => {
+				$('drawer').classList.add('open');
+				renderDrawer();
+			});
+			$('closeDrawer').addEventListener('click', () => $('drawer').classList.remove('open'));
+
+			for (const tab of document.querySelectorAll('.tab')) {
+				tab.addEventListener('click', () => {
+					for (const other of document.querySelectorAll('.tab')) other.classList.remove('active');
+					tab.classList.add('active');
+					drawerTab = tab.dataset.tab;
+					renderDrawer();
+				});
+			}
+
+			$('drawerAction').addEventListener('click', () => {
+				if (drawerTab === 'chat') {
+					newConversation();
+					$('drawer').classList.remove('open');
+				} else {
+					addMsg('在对话里说一句要建什么工程，我来创建。', 'sys');
+					$('drawer').classList.remove('open');
+				}
+			});
+
 			$('openSettings').addEventListener('click', () => {
 				$('settings').classList.add('open');
 				paintSettings();
@@ -724,158 +1161,10 @@
 				config.strength = Number($('strength').value);
 				const picked = document.querySelector('input[name="libMode"]:checked');
 				config.libMode = picked ? picked.value : 'official';
-				saveConfig(config);
+				saveConfig();
 				$('settings').classList.remove('open');
 				addMsg('设置已保存', 'sys');
 			});
-
-			/* ---- 输入 ---- */
-			/* ---- 模型接入 ---- */
-			// 让模型输出结构化指令，面板解析后经 eda 代理执行，结果再回灌给模型。
-			// 这就是多轮 agent 循环，不做这个只能聊天，做不了画板。
-			const SYSTEM_PROMPT = [
-				'你是嘉立创 EDA 专业版里的布线助手。用户用自然语言描述要做的板子，你负责拆成对 EDA 的操作。',
-				'',
-				'只输出一个 JSON 对象，不要输出任何其他文字，不要用 markdown 代码块：',
-				'{"reply":"给用户看的简短说明","actions":[{"method":"类名.方法名","args":[...]}]}',
-				'actions 为空数组表示只说话不动手。',
-				'',
-				'可用的 method（不带 eda. 前缀）：',
-				'dmt_Project.createProject -> [工程名]，返回 uuid',
-				'dmt_Project.openProject -> [uuid]',
-				'dmt_Project.getCurrentProjectInfo -> []',
-				'dmt_Board.createBoard -> []',
-				'dmt_Board.getAllBoardsInfo -> []',
-				'dmt_EditorControl.openDocument -> [documentUuid]',
-				'dmt_Schematic.getAllSchematicDocumentsInfo -> []',
-				'lib_Device.search -> [关键词]，返回器件数组，每项含 uuid、libraryUuid、supplierId',
-				'sch_PrimitiveComponent.create -> [{libraryUuid,uuid}, x, y, "", 0, false, true, true]',
-				'sch_PrimitiveComponent.getAllPrimitiveId -> []',
-				'',
-				'坐标单位：原理图 1 单位 = 0.01 英寸 = 0.254mm。A4 页面约 1170x825 单位，中心在 585,412。',
-				'多个器件按网格排布，间距至少 100 单位。',
-				'',
-				'绝不编造 uuid。需要 uuid 时先调用 search 或 get 类方法拿真实返回值。',
-				'上一轮的执行结果会以 user 消息形式给你，里面是真实返回，据此决定下一步。',
-			].join('\n');
-
-			function apiUrl() {
-				const base = (config.baseUrl || '').trim() || 'https://api.deepseek.com';
-				if (base.includes('/chat/completions')) return base;
-				return `${base.replace(/\/$/, '')}/chat/completions`;
-			}
-
-			async function callModel(messages) {
-				const response = await fetch(apiUrl(), {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${config.apiKey}`,
-					},
-					body: JSON.stringify({
-						model: config.model || 'deepseek-chat',
-						messages,
-						temperature: 0.3,
-						stream: false,
-					}),
-				});
-				if (!response.ok) {
-					const detail = await response.text();
-					throw new Error(`HTTP ${response.status}：${detail.slice(0, 200)}`);
-				}
-				const data = await response.json();
-				const content = data?.choices?.[0]?.message?.content;
-				if (!content) throw new Error('模型没有返回内容');
-				return content;
-			}
-
-			function parseModelJson(raw) {
-				let text = raw.trim();
-				// 模型偶尔会包代码块，剥掉
-				text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-				const start = text.indexOf('{');
-				const end = text.lastIndexOf('}');
-				if (start === -1 || end === -1) throw new Error('模型输出不是 JSON');
-				return JSON.parse(text.slice(start, end + 1));
-			}
-
-			function brief(value) {
-				const text = JSON.stringify(value);
-				if (text === undefined) return 'undefined';
-				return text.length > 600 ? `${text.slice(0, 600)}...(截断)` : text;
-			}
-
-			let busy = false;
-
-			async function runAgent(userText) {
-				if (busy) {
-					addMsg('上一个任务还在处理中', 'sys');
-					return;
-				}
-				if (!config.apiKey) {
-					addMsg('还没有填 API Key，点右上角设置填上', 'sys err');
-					$('settings').classList.add('open');
-					paintSettings();
-					return;
-				}
-
-				busy = true;
-				$('send').disabled = true;
-				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: userText }];
-
-				try {
-					for (let step = 0; step < 6; step += 1) {
-						setStatus('正在思考…');
-						const raw = await callModel(messages);
-						let parsed;
-						try {
-							parsed = parseModelJson(raw);
-						} catch (error) {
-							addMsg(`模型输出无法解析：${error.message}`, 'sys err');
-							break;
-						}
-
-						if (parsed.reply) addMsg(String(parsed.reply), 'bot');
-
-						const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
-						if (actions.length === 0) break;
-
-						const results = [];
-						for (const action of actions) {
-							const method = String(action.method || '');
-							const args = Array.isArray(action.args) ? action.args : [];
-							setStatus(describeAction(method, args));
-							try {
-								const value = await rpc(`eda.${method}`, args);
-								results.push({ method, ok: true, result: brief(value) });
-							} catch (error) {
-								results.push({ method, ok: false, error: error.message });
-								addMsg(`${method} 失败：${error.message}`, 'sys err');
-							}
-						}
-						setStatus('正在整理结果…');
-
-						messages.push({ role: 'assistant', content: raw });
-						messages.push({ role: 'user', content: `执行结果：${JSON.stringify(results)}` });
-					}
-				} catch (error) {
-					addMsg(`调用模型失败：${error.message}`, 'sys err');
-				} finally {
-					busy = false;
-					$('send').disabled = false;
-					setStatus('');
-				}
-			}
-
-			function sendMessage() {
-				const text = $('input').value.trim();
-				if (!text) return;
-				addMsg(text, 'user');
-				$('input').value = '';
-				$('input').style.height = 'auto';
-				post('chat', { text, config: { strength: config.strength, model: config.model } });
-				void runAgent(text);
-			}
 
 			$('send').addEventListener('click', sendMessage);
 			$('input').addEventListener('keydown', (event) => {
@@ -889,7 +1178,7 @@
 				$('input').style.height = `${Math.min($('input').scrollHeight, 96)}px`;
 			});
 
-			/* ---- 与主线程通信 ---- */
+			/* ---- 主线程通信 ---- */
 			function post(type, payload) {
 				if (window.parent === window) return false;
 				window.parent.postMessage({ source: 'eda-ai-router', type, payload }, '*');
@@ -921,12 +1210,10 @@
 
 			paintSettings();
 			setConnected(false);
-			post('ready', { version: "0.10.0" });
-
-			// 启动握手：主线程若能回话，说明 postMessage 双向通
-			setTimeout(() => {
-				post('diag', { id: 'boot' });
-			}, 400);
+			if (state.conversations.length === 0) newConversation();
+			else renderChat();
+			post('ready', { version: '0.11.0' });
+			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
 </html>
