@@ -1743,18 +1743,31 @@
 				const doc = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
 				if (doc && typeof doc === 'object' && doc.documentType === 1) return doc;
 
-				const project = await rpc('eda.dmt_Project.getCurrentProjectInfo', []).catch(() => null);
-				const board = (project?.data || []).find((item) => item.itemType === 'Board');
-				const page = board?.schematic?.page?.[0];
-				if (!page) return null;
+				// 不能只看 board.schematic.page[0]。工程里有多个板、或者结构不一致时
+				// 那里会取空，于是误判成"没有可用的页"，模型转头就去建新页，
+				// 结果页面越堆越多。先问工程要全部页，拿第一页。
+				let target = null;
+				try {
+					const pages = await rpc('eda.dmt_Schematic.getAllSchematicPagesInfo', []);
+					const arr = Array.isArray(pages) ? pages : [];
+					target = arr[0] || null;
+				} catch {
+					target = null;
+				}
+				if (!target) {
+					const project = await rpc('eda.dmt_Project.getCurrentProjectInfo', []).catch(() => null);
+					const board = (project?.data || []).find((item) => item.itemType === 'Board');
+					target = board?.schematic?.page?.[0] || null;
+				}
+				if (!target) return null;
 
-				setStatus(`正在切到原理图页 ${page.name}…`);
-				await rpc('eda.dmt_EditorControl.openDocument', [page.uuid]);
+				setStatus(`正在切到原理图页 ${target.name}…`);
+				await rpc('eda.dmt_EditorControl.openDocument', [target.uuid]);
 				await wait(1000);
 
 				const opened = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
 				if (opened && typeof opened === 'object' && opened.documentType === 1) {
-					addMsg(`已切到原理图页 ${page.name}`, 'sys');
+					addMsg(`已切到原理图页 ${target.name}`, 'sys');
 					return opened;
 				}
 				return null;
@@ -2005,6 +2018,62 @@
 					w: Math.max(maxX - minX + pad * 2, 58),
 					h: Math.max(maxY - minY + pad * 2, 48),
 				};
+			}
+
+			// 用真实数据在本地画一张图，喂给视觉模型。
+			// 和虚拟工作台共用同一套几何，所以面板上看到的、模型看到的、
+			// EDA 里实际有的，三边是一致的。
+			// 好处是：不依赖 EDA 的文档导出接口，也不用等它渲染。
+			function renderSceneToDataUrl(data) {
+				const W = 1170;
+				const H = 825;
+				const canvas = document.createElement('canvas');
+				canvas.width = W;
+				canvas.height = H;
+				const g = canvas.getContext('2d');
+
+				g.fillStyle = '#ffffff';
+				g.fillRect(0, 0, W, H);
+
+				// 安全区，告诉模型哪里是边界
+				g.strokeStyle = '#dbe3ee';
+				g.lineWidth = 2;
+				g.setLineDash([10, 8]);
+				g.strokeRect(80, 60, 1010, 640);
+				g.setLineDash([]);
+
+				for (const wire of data.wires || []) {
+					const pts = wire.points || [];
+					if (pts.length < 2) continue;
+					g.beginPath();
+					g.moveTo(pts[0][0], pts[0][1]);
+					for (let i = 1; i < pts.length; i += 1) g.lineTo(pts[i][0], pts[i][1]);
+					g.strokeStyle = wire.net ? '#2f6fd0' : '#8a97a8';
+					g.lineWidth = 2;
+					g.stroke();
+				}
+
+				for (const part of data.parts || []) {
+					const box = partBox(part);
+					g.fillStyle = '#f2f6fb';
+					g.strokeStyle = '#44546b';
+					g.lineWidth = 1.6;
+					g.fillRect(box.x, box.y, box.w, box.h);
+					g.strokeRect(box.x, box.y, box.w, box.h);
+
+					g.fillStyle = '#2b7a4b';
+					for (const pin of part.pins || []) {
+						g.beginPath();
+						g.arc(pin.x, pin.y, 4, 0, Math.PI * 2);
+						g.fill();
+					}
+
+					g.fillStyle = '#1f3555';
+					g.font = '600 17px "Microsoft YaHei", sans-serif';
+					g.fillText(`${part.ref || '?'} ${part.name || ''}`, box.x + 4, box.y - 7);
+				}
+
+				return canvas.toDataURL('image/png');
 			}
 
 			// 把虚拟画布翻成模型能直接用的描述：
@@ -2275,29 +2344,43 @@
 				try {
 					for (let step = 0; step < 10; step += 1) {
 						setStatus('正在思考…');
-						// 只有真正进入画板阶段才截图。
-						// 收需求、报价这两个阶段画布根本没动，截图纯属白花钱和时间。
+						// 只有真正进入画板阶段才出图。
+						// 收需求、报价这两个阶段画布根本没动，出图纯属白花钱。
 						if (config.visionEvery !== false && !visionBroken && lastStage === 'build') {
 							try {
-								setStatus('正在截图…');
-								const shot = await captureView();
-								if (shotMsg) {
-									const at = messages.indexOf(shotMsg);
-									if (at >= 0) messages.splice(at, 1);
+								setStatus('正在生成画布视图…');
+								let dataUrl = '';
+
+								// 首选本地渲染：数据来自 scene，和虚拟工作台同一套几何，
+								// 不依赖 EDA 当前页导不导得出图片。
+								const sceneData = await rpc('scene', []).catch(() => null);
+								if (sceneData && sceneData.ok) {
+									dataUrl = renderSceneToDataUrl(sceneData);
+								} else {
+									// 兜底：直接导 EDA 的图
+									const shot = await captureView();
+									dataUrl = `data:${shot.mime};base64,${shot.base64}`;
 								}
-								shotMsg = {
-									role: 'user',
-									content: [
-										{
-											type: 'text',
-											text: '这是你此刻要操作的画布截图。先看它再决定：器件有没有重叠、有没有压住线、有没有超出图框、整体位置是否合理。视觉是判断依据，坐标只作参考。',
-										},
-										{ type: 'image_url', image_url: { url: `data:${shot.mime};base64,${shot.base64}` } },
-									],
-								};
-								messages.push(shotMsg);
+
+								if (dataUrl) {
+									if (shotMsg) {
+										const at = messages.indexOf(shotMsg);
+										if (at >= 0) messages.splice(at, 1);
+									}
+									shotMsg = {
+										role: 'user',
+										content: [
+											{
+												type: 'text',
+												text: '这是你此刻要操作的画布。虚框是安全区，蓝线是已连的网络，绿点是引脚。先看它再决定：器件有没有重叠、有没有压住线、有没有出界、整体位置是否合理。视觉是判断依据，坐标只作参考。',
+											},
+											{ type: 'image_url', image_url: { url: dataUrl } },
+										],
+									};
+									messages.push(shotMsg);
+								}
 							} catch (error) {
-								if (!error.silent) addMsg(`截图失败：${error.message}，本轮按坐标判断`, 'sys');
+								if (!error.silent) addMsg(`出图失败：${error.message}，本轮按坐标判断`, 'sys');
 							}
 						}
 
@@ -2383,6 +2466,28 @@
 									results.push({ method, ok: false, error: blocked });
 									summary += `【拒绝删除】${blocked}\n`;
 									addMsg('补充模式下不允许删除', 'sys err');
+									continue;
+								}
+							}
+
+							// 建新页要过一道客观门槛：当前页器件数够多才准建。
+							// 这条不靠模型判断，否则它会因为切页失败就以为该新建。
+							if (method === '__newPage') {
+								let existing = [];
+								let drawn = 0;
+								try {
+									const pages = await rpc('eda.dmt_Schematic.getAllSchematicPagesInfo', []);
+									existing = Array.isArray(pages) ? pages : [];
+									const ids = await rpc('eda.sch_PrimitiveComponent.getAllPrimitiveId', []);
+									drawn = Array.isArray(ids) ? ids.length : 0;
+								} catch {
+									existing = [];
+								}
+								if (existing.length > 0 && drawn < 15) {
+									const blocked = `当前页只有 ${drawn} 个图元，还没到需要分页的程度（门槛 15）。已拒绝建新页，请继续在当前页画。`;
+									results.push({ method, ok: false, error: blocked });
+									summary += `【拒绝建页】${blocked}\n`;
+									addMsg(`已拦住建新页：当前页才 ${drawn} 个图元`, 'sys err');
 									continue;
 								}
 							}
@@ -3591,7 +3696,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.43.0" });
+			post('ready', { version: "0.44.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
