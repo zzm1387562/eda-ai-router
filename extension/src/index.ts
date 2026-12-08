@@ -139,6 +139,8 @@ async function handleRpc(
 	const send = (payload: Record<string, unknown>) => {
 		replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-result', payload }, '*');
 	};
+	// 先回一个「已收到」，面板就能区分是请求没送到、还是接口本身在卡
+	replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-ack', payload: { id } }, '*');
 	try {
 		const data = await invokePath(String(req.method ?? ''), req.args ?? []);
 		send({ id, ok: true, data: serialize(data), ms: Date.now() - started });

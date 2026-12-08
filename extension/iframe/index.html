@@ -405,6 +405,41 @@
 				font-size: 11px;
 				color: var(--muted);
 			}
+			.form-card {
+				align-self: stretch;
+				max-width: 100%;
+				background: var(--card);
+				border: 1px solid var(--border);
+				border-radius: 10px;
+				padding: 11px 12px;
+				display: flex;
+				flex-direction: column;
+				gap: 9px;
+			}
+			.form-card .frow label {
+				display: block;
+				font-size: 11.5px;
+				color: var(--muted);
+				margin-bottom: 3px;
+			}
+			.form-card input,
+			.form-card select {
+				margin-bottom: 0;
+			}
+			.form-card button {
+				padding: 8px;
+				border: 1px solid var(--accent);
+				border-radius: 7px;
+				background: var(--accent);
+				color: #fff;
+				font-family: inherit;
+				font-size: 13px;
+				cursor: pointer;
+			}
+			.form-card button:hover {
+				background: var(--accent-hover);
+			}
+
 			#ctxMenu {
 				position: absolute;
 				display: none;
@@ -600,7 +635,7 @@
 							pendingRpc.delete(id);
 							reject(new Error(`调用超时：${path}`));
 						}
-					}, 60000);
+					}, 30000);
 				});
 			}
 
@@ -906,14 +941,79 @@
 				$('projSettings').classList.remove('open'),
 			);
 
+			/* ---- 需求表单 ---- */
+			function renderForm(form, onSubmit) {
+				const card = document.createElement('div');
+				card.className = 'form-card';
+				const values = {};
+
+				for (const field of form.fields || []) {
+					const row = document.createElement('div');
+					row.className = 'frow';
+					const label = document.createElement('label');
+					label.textContent = field.label || field.key;
+					row.appendChild(label);
+
+					let input;
+					if (field.type === 'select' && Array.isArray(field.options)) {
+						input = document.createElement('select');
+						for (const option of field.options) {
+							const opt = document.createElement('option');
+							opt.value = String(option);
+							opt.textContent = String(option);
+							input.appendChild(opt);
+						}
+					} else {
+						input = document.createElement('input');
+						input.type = 'text';
+						input.placeholder = field.placeholder || '';
+					}
+					input.addEventListener('input', () => {
+						values[field.key] = input.value;
+					});
+					values[field.key] = input.value;
+					row.appendChild(input);
+					card.appendChild(row);
+				}
+
+				const submit = document.createElement('button');
+				submit.textContent = form.submitText || '提交';
+				submit.addEventListener('click', () => {
+					const lines = (form.fields || []).map(
+						(field) => `- ${field.label || field.key}：${values[field.key] || '（未填）'}`,
+					);
+					submit.disabled = true;
+					submit.textContent = '已提交';
+					onSubmit(`确认以下需求：\n${lines.join('\n')}`);
+				});
+				card.appendChild(submit);
+
+				$('chat').appendChild(card);
+				$('chat').scrollTop = $('chat').scrollHeight;
+			}
+
 			/* ---- 模型 ---- */
 			const SYSTEM_PROMPT = [
-				'你是嘉立创 EDA 专业版里的布线助手。用户用自然语言描述要做的板子，你负责拆成对 EDA 的操作。',
+				'你是嘉立创 EDA 专业版里的布线助手，帮用户从一句想法走到能下单的板子。',
 				'',
-				'只输出一个 JSON 对象，不要输出任何其他文字，不要用 markdown 代码块：',
-				'{"reply":"给用户看的简短说明","actions":[{"method":"类名.方法名","args":[...]}]}',
-				'actions 为空数组表示只说话不动手。',
+				'【严格分三阶段，不许跳步】',
+				'阶段一 stage=ask：问清需求。用户第一次提出要求时，不要动任何接口，只输出一个表单。',
+				'  必问四项：要做什么板子、预算区间、应用场景、焊接方式（手焊或回流焊）。',
+				'阶段二 stage=quote：拿到需求后出选型与报价。列出器件型号、立创编号、数量、单价、小计、合计，',
+				'  并明确说明是否在预算内。这一阶段仍然不要建工程，等用户确认。',
+				'阶段三 stage=build：用户明确说"可以""开始""就这样"之后，才创建工程、放器件。',
 				'',
+				'【输出格式】只输出一个 JSON 对象，不要任何其他文字，不要 markdown 代码块：',
+				'{"stage":"ask|quote|build","reply":"给用户看的话","form":{...},"actions":[...]}',
+				'',
+				'form 只在 stage=ask 时给，结构：',
+				'{"submitText":"确认需求","fields":[',
+				'{"key":"goal","label":"要做什么板子","type":"text","placeholder":"例如 STM32 最小系统"},',
+				'{"key":"budget","label":"预算区间","type":"select","options":["50 元以内","50-200 元","200-500 元","500 元以上","不限"]},',
+				'{"key":"scene","label":"应用场景","type":"text","placeholder":"例如 室内温控、户外传感器"},',
+				'{"key":"solder","label":"焊接方式","type":"select","options":["手焊","回流焊"]}]}',
+				'',
+				'actions 只在 stage=build 时给，其余阶段一律空数组。',
 				'可用的 method（不带 eda. 前缀）：',
 				'dmt_Project.createProject -> [工程名]，返回 uuid',
 				'dmt_Project.openProject -> [uuid]',
@@ -929,7 +1029,7 @@
 				'坐标单位：原理图 1 单位 = 0.01 英寸 = 0.254mm。A4 页面约 1170x825 单位，中心在 585,412。',
 				'多个器件按网格排布，间距至少 100 单位。',
 				'',
-				'绝不编造 uuid。需要 uuid 时先调用 search 或 get 类方法拿真实返回值。',
+				'绝不编造 uuid 和价格。器件参数要来自真实搜索结果，价格不确定时说明是估算。',
 				'上一轮的执行结果会以 user 消息形式给你，里面是真实返回，据此决定下一步。',
 			].join('\n');
 
@@ -1005,6 +1105,15 @@
 							break;
 						}
 						if (parsed.reply) addMsg(String(parsed.reply), 'bot');
+
+						// 阶段一：模型让用户填需求表，渲染后暂停，等用户提交再继续
+						if (parsed.form && parsed.stage !== 'build') {
+							renderForm(parsed.form, (answer) => {
+								addMsg(answer, 'user');
+								void runAgent(answer);
+							});
+							break;
+						}
 
 						const actions = Array.isArray(parsed.actions) ? parsed.actions : [];
 						if (actions.length === 0) break;
@@ -1198,6 +1307,13 @@
 					addMsg(msg.payload.text, 'sys');
 				} else if (msg.type === 'diag-result') {
 					addMsg(`主线程回话正常（扩展 v${msg.payload.version}）`, 'sys');
+				} else if (msg.type === 'rpc-ack') {
+					if (pendingRpc.has(msg.payload.id)) {
+						const current = $('statusText').textContent;
+						if (current && !current.includes('主线程已接手')) {
+							$('statusText').textContent = `${current}（主线程已接手）`;
+						}
+					}
 				} else if (msg.type === 'rpc-result') {
 					const result = msg.payload;
 					const waiter = pendingRpc.get(result.id);
@@ -1212,7 +1328,7 @@
 			setConnected(false);
 			if (state.conversations.length === 0) newConversation();
 			else renderChat();
-			post('ready', { version: '0.11.0' });
+			post('ready', { version: "0.12.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
