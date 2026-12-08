@@ -663,6 +663,12 @@
 						<option value="gpt-4o">连线 AI：gpt-4o</option>
 						<option value="gpt-4o-mini">连线 AI：gpt-4o-mini</option>
 					</select>
+					<select id="agentReview">
+						<option value="inherit">审核 AI：继承主 AI</option>
+						<option value="deepseek-flash">审核 AI：deepseek-flash</option>
+						<option value="deepseek-v4-pro">审核 AI：deepseek-v4-pro（推荐，判断更准）</option>
+						<option value="gpt-4o">审核 AI：gpt-4o</option>
+					</select>
 					<input type="password" id="openaiKey" placeholder="OpenAI Key（选了 gpt 才需要）" autocomplete="off" />
 				</div>
 				<div class="group">
@@ -746,7 +752,7 @@
 				baseUrl: '',
 				strength: 50,
 				reviewRounds: 3,
-				agents: { board: 'inherit', component: 'inherit', wire: 'inherit' },
+				agents: { board: 'inherit', component: 'inherit', wire: 'inherit', review: 'inherit' },
 				openaiKey: '',
 				libMode: 'official',
 				libUuids: [],
@@ -1889,6 +1895,10 @@
 				lines.push('用 __scan 列出来让用户过目，再 __clean，不要凭印象默默删。');
 				lines.push('');
 				lines.push('【不要随手建页】建新页之前先 __pages 看已有页。有能用的就切过去，没有才建。');
+				lines.push('');
+				lines.push('【审核是必经环节】你出的每一份放置计划都会交给独立的审核 AI 过一遍，');
+				lines.push('它挑出的问题会显示在虚拟工作台上，用户看过之后才决定执行。');
+				lines.push('所以不要把没想清楚的清单丢出去，缺件和错封装都会被列给用户看。');
 
 				return lines.join('\n');
 			}
@@ -2025,9 +2035,12 @@
 				}
 			}
 
-			function writePlan(items) {
+			function writePlan(items, review) {
 				try {
-					localStorage.setItem(PLAN_KEY, JSON.stringify({ createdAt: Date.now(), items }));
+					localStorage.setItem(
+						PLAN_KEY,
+						JSON.stringify({ createdAt: Date.now(), items, review: review || null }),
+					);
 				} catch {
 					/* 存不下就放弃，不影响对话 */
 				}
@@ -2265,6 +2278,52 @@
 					'做不到：{"ok":false,"reason":"为什么做不到，缺什么信息"}',
 				].join('\n'),
 			};
+
+			// 独立的审核员。它的活只有一件：在器件落到画布之前挑毛病。
+			// 每次出计划都必须过它一遍，不能跳过。
+			const AUDIT_PROMPT = [
+				'你是方案审核员，独立工作。你不参与设计，只负责在落笔前挑出会出问题的地方。',
+				'逐项检查：',
+				'1. 主控的每个电源脚是否都配了去耦电容，数量对不对得上',
+				'2. 晶振是否配了两颗负载电容，容值与晶振类型是否匹配',
+				'3. 复位电路是否完整：上拉电阻加电容，或者专用复位芯片',
+				'4. 有没有明显缺件：只有主控没有接口、只有电源没有滤波、只有芯片没有下载口',
+				'5. 封装与焊接方式是否相容：手焊不能选 0201、QFN 密脚、BGA',
+				'6. 位号前缀是否用错：电阻写成 C、电容写成 R 这种',
+				'7. 器件数量与功能是否相称，有没有明显多余或漏掉的关键件',
+				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
+				'{"ok":true,"verdict":"pass|warn|fail","issues":["一条一句的具体问题"],"summary":"一句话结论"}',
+				'没问题就 verdict=pass，issues 给空数组。',
+				'不要写"布局合理""整体可行"这种空话，要么指出具体缺什么，要么说通过。',
+			].join('\n');
+
+			async function runAudit(items, requirement) {
+				const lines = items.map((item) => `${item.ref || '?'}  ${item.keyword}`);
+				const task = [
+					`用户需求：${requirement || '（未提供，按通用最小系统判断）'}`,
+					'',
+					'准备放置的器件清单：',
+					...lines,
+				].join('\n');
+
+				const raw = await callModel(
+					[
+						{ role: 'system', content: AUDIT_PROMPT },
+						{ role: 'user', content: task },
+					],
+					{ agent: resolveAgent('review'), temperature: 0.1 },
+				);
+				const parsed = parseModelJson(raw);
+				if (!parsed) {
+					return { ok: false, verdict: 'warn', issues: ['审核返回不是 JSON，无法判定'], summary: String(raw).slice(0, 120) };
+				}
+				return {
+					ok: Boolean(parsed.ok),
+					verdict: ['pass', 'warn', 'fail'].includes(String(parsed.verdict)) ? String(parsed.verdict) : 'warn',
+					issues: Array.isArray(parsed.issues) ? parsed.issues.map(String).slice(0, 8) : [],
+					summary: String(parsed.summary || ''),
+				};
+			}
 
 			// 每个分工 AI 有自己的一段记忆，互不共享，也不读主 AI 的对话。
 			// 换新对话时清空，避免上一块板的结论被当成这一块的前提。
@@ -2720,14 +2779,32 @@
 								}
 								const merged = mergePlan(readPlanItems(), clean);
 								writePlan(merged);
+
+								// 每次出计划都必须过独立审核。这是硬要求，不跳步。
+								setStatus('正在审核方案…');
+								let review;
+								try {
+									review = await runAudit(merged, userText);
+								} catch (error) {
+									review = {
+										ok: false,
+										verdict: 'warn',
+										issues: [`审核调用失败：${error.message}`],
+										summary: '',
+									};
+								}
+								writePlan(merged, review);
+
 								const names = clean.map((item) => item.ref || item.keyword).join('、');
+								const issueText = review.issues.length ? ` 待确认：${review.issues.join('；')}` : ' 没发现问题。';
 								results.push({
 									method,
 									ok: true,
-									result: `计划已写入，共 ${merged.length} 个器件。这些器件没有落到画布上，需要用户在虚拟工作台点「执行计划」才会真正放置。不要重复提交同一批。`,
+									result: `计划已写入，共 ${merged.length} 个器件。审核结论 ${review.verdict}。${issueText} 这些器件没有落到画布上，需要用户在虚拟工作台点「执行计划」才会真正放置。不要重复提交同一批。`,
 								});
-								summary += `放置计划已生成：${names}\n`;
-								addMsg(`已生成放置计划（${merged.length} 个器件），打开虚拟工作台确认后落笔`, 'sys');
+								summary += `放置计划已生成（${names}），审核 ${review.verdict}：${review.issues.join('；') || '无问题'}\n`;
+								addMsg(`计划已生成并完成审核（${review.verdict}），打开虚拟工作台确认后落笔`, 'sys');
+								for (const issue of review.issues) addMsg(`审核：${issue}`, 'sys err');
 								continue;
 							}
 
@@ -3120,6 +3197,22 @@
 										summary += '已自动打开该工程\n';
 									} catch (openError) {
 										summary += `自动打开失败：${openError.message}\n`;
+									}
+
+									// 建完立刻把原理图页打开，再把虚拟工作台拉出来。
+									// 用户要能马上看见"建了什么"，而不是自己去菜单里找。
+									try {
+										const pages = await rpc('eda.dmt_Schematic.getAllSchematicPagesInfo', []);
+										const first = Array.isArray(pages) ? pages[0] : null;
+										if (first) {
+											await rpc('eda.dmt_EditorControl.openDocument', [first.uuid]);
+											await wait(400);
+										}
+										await rpc('open-workbench', []);
+										summary += '已打开虚拟工作台，等用户确认布局\n';
+										addMsg('工程已建好，虚拟工作台已打开，可以在里面看布局', 'sys');
+									} catch (workbenchError) {
+										summary += `打开工作台失败：${workbenchError.message}\n`;
 									}
 								}
 								// 打开了已有工程却没绑定，下一轮它又会以为是新任务再建一个。
@@ -3548,6 +3641,7 @@
 				$('agentBoard').value = config.agents?.board || 'inherit';
 				$('agentComponent').value = config.agents?.component || 'inherit';
 				$('agentWire').value = config.agents?.wire || 'inherit';
+				$('agentReview').value = config.agents?.review || 'inherit';
 				$('openaiKey').value = config.openaiKey || '';
 				for (const radio of document.querySelectorAll('input[name="libMode"]')) {
 					radio.checked = radio.value === config.libMode;
@@ -3676,6 +3770,7 @@
 					board: $('agentBoard').value,
 					component: $('agentComponent').value,
 					wire: $('agentWire').value,
+					review: $('agentReview').value,
 				};
 				config.openaiKey = $('openaiKey').value.trim();
 				const picked = document.querySelector('input[name="libMode"]:checked');
@@ -3769,7 +3864,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.45.0" });
+			post('ready', { version: "0.46.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',

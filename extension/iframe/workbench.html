@@ -478,7 +478,14 @@
 				return;
 			}
 			bar.classList.add('on');
-			$('planText').textContent = `待确认的计划：${plan.items.length} 个器件，虚线框是它准备放的位置。`;
+			const review = plan.review;
+			let mark = '';
+			if (review && review.verdict) {
+				if (review.verdict === 'pass') mark = ' · 审核通过';
+				else if (review.verdict === 'fail') mark = ' · 审核未通过';
+				else mark = ' · 审核有疑问';
+			}
+			$('planText').textContent = `待确认：${plan.items.length} 个器件${mark}。虚线框是准备放的位置，可以拖动调整。`;
 			$('runPlan').disabled = false;
 			$('runPlan').textContent = '执行计划';
 		}
@@ -608,8 +615,39 @@
 		function check() {
 			const list = $('checkList');
 			list.innerHTML = '';
+
+			// AI 审核排最前面。它是模型给的判断，和下面的规则校验分开看。
+			// 每次出计划都会过一遍，不能跳。
+			if (plan && plan.review) {
+				const r = plan.review;
+				const level = r.verdict === 'pass' ? 'ok' : r.verdict === 'fail' ? 'bad' : 'warn';
+				const head = document.createElement('div');
+				head.className = 'check ' + level;
+				head.innerHTML = '<i>' + (level === 'ok' ? '✓' : level === 'bad' ? '×' : '!') + '</i>';
+				const headText = document.createElement('span');
+				headText.textContent = 'AI 审核：' + (r.summary || r.verdict || '');
+				head.appendChild(headText);
+				list.appendChild(head);
+
+				for (const issue of r.issues || []) {
+					const row = document.createElement('div');
+					row.className = 'check warn';
+					row.innerHTML = '<i>·</i>';
+					const text = document.createElement('span');
+					text.textContent = issue;
+					row.appendChild(text);
+					list.appendChild(row);
+				}
+			}
+
 			if (!scene || !scene.ok) {
-				list.innerHTML = '<div class="check warn"><i>!</i><span>没有读到画布</span></div>';
+				const row = document.createElement('div');
+				row.className = 'check warn';
+				row.innerHTML = '<i>!</i>';
+				const text = document.createElement('span');
+				text.textContent = '没有读到画布，先切到原理图页再刷新';
+				row.appendChild(text);
+				list.appendChild(row);
 				return;
 			}
 

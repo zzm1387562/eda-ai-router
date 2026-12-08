@@ -529,6 +529,12 @@ const COMMANDS: Record<string, Command> = {
 		),
 
 	// 自检：确认命令表本身可用，不依赖任何文档状态
+	// 让面板能把虚拟工作台拉出来。建完工程立刻看到建了什么，不用自己找菜单。
+	'open-workbench': async () => {
+		void openWorkbenchPanel();
+		return { ok: true };
+	},
+
 	// 命令行调试用：把当前原理图页导成 PNG base64
 	'export-image': async (args) => captureCanvas(String(args.scope || 'Current Schematic Page')),
 
