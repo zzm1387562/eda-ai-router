@@ -1515,6 +1515,14 @@
 				'__delete -> [{"refs":["C1","C2"]}]  按位号删除器件。删完相关走线会一起没。',
 				'  用户说"往中间放""挪一下""删掉那个电容"，就用这两个，不要说自己做不到。',
 				'__newPage -> [{"name":"电源"}]  新建一张原理图页并切过去，之后的 __placeAll 就落在这张页上。',
+				'  【不许随手建页】建之前必须先 __pages 看已经有哪些页。有能用的就切过去，没有才建。',
+				'  同一块板子被拆成四五张空页，是最常见的错误，用户会看不到东西去哪了。',
+				'__pages -> []  列出工程里所有原理图页（名称 + uuid）。决定建不建之前先看这个。',
+				'__deletePage -> [{"name":"电源"}] 或 [{"uuid":"..."}]  删掉一张多余的页。最后一页删不掉。',
+				'__scan -> []  扫描可疑器件：名字乱码、空名、问号、没有封装的，逐个列出来。',
+				'__clean -> []  删掉这些可疑器件。属于删除动作，受删除铁律约束。',
+				'__ask -> [{"question":"这句话问用户","options":[{"label":"选项文字","mode":"continue"}]}]',
+				'  向用户提问并停下来等回答。mode 只能是 continue（补充旧板）或 new（新建板子）。',
 				'',
 				'【图纸怎么分】所有坐标都限制在 A4 图框内，不会画到纸外。',
 				'器件超过 12 个，或者明显分成电源、主控、接口几块时，要拆页：先 __newPage 建「电源」，',
@@ -1847,6 +1855,17 @@
 				lines.push('   不许把已有的页和器件当成不存在，重头再建一遍。');
 				lines.push('5. 用户说"再建一个工程""另做一个"这类明确要求时，才允许新建。');
 				lines.push('6. 判断不了就选"接着做已有的"，不要选"新建"。');
+				lines.push('');
+				lines.push('【删除铁律，代码会强制检查】');
+				lines.push('删除不可逆。第一次要删任何东西之前，必须先 __ask 问清一件事：');
+				lines.push('  这次是「补充之前没画完的板子」，还是「新建一块板子」？');
+				lines.push('选项里给 mode=continue 和 mode=new 两个，不要替用户选。');
+				lines.push('用户选补充 → 不许删任何器件或页，只许接着把没画完的画完。代码会拦你。');
+				lines.push('用户选新建 → 才能删，并且边说边删，让用户看见删了什么。');
+				lines.push('可疑的标准只有三条：名字乱码、名字为空或是问号、没有封装。');
+				lines.push('用 __scan 列出来让用户过目，再 __clean，不要凭印象默默删。');
+				lines.push('');
+				lines.push('【不要随手建页】建新页之前先 __pages 看已有页。有能用的就切过去，没有才建。');
 
 				return lines.join('\n');
 			}
@@ -2150,6 +2169,11 @@
 			let lastDone = false;
 			// 阶段属于对话，不属于全局。切对话要能看出来。
 			let lastConvId = null;
+			// 工作模式必须由用户明确一次：补充旧板还是新建。
+			// 没确认之前代码禁止任何删除，确认成 continue 之后也禁止删除。
+			let workMode = null;
+			// 本轮是否刚给用户抛了问题卡，抛了就不再自动往下跑
+			let awaitingUser = false;
 
 			async function runAgent(userText) {
 				if (busy) {
@@ -2295,12 +2319,163 @@
 						if (actions.length === 0) break;
 
 						const results = [];
+						// __ask 只跳出动作循环是不够的，得连 step 循环一起停，
+						// 否则模型会拿着「已提问」的结果继续往下做。
+						let askedUser = false;
 						for (const action of actions) {
 							const method = String(action.method || '');
 							// 模型有时用 params、有时用 args、有时用 arguments，全接住，
 							// 只认一个的话它会静默传空数组，动作看起来执行了其实没参数
 							const rawArgs = action.args ?? action.params ?? action.arguments;
 							const args = Array.isArray(rawArgs) ? rawArgs : [];
+
+							// 删除类动作一律先过这道闸。删除不可逆，
+							// 「补充旧板还是新建」必须由用户点过，代码才放行。
+							const DELETE_ACTIONS = ['__delete', '__deletePage', '__clean'];
+							if (DELETE_ACTIONS.includes(method)) {
+								if (workMode === null) {
+									const blocked = '还没确认工作模式。先调用 __ask 问用户要「补充之前没画完的板子」还是「新建一块板子」，得到回答才能删。';
+									results.push({ method, ok: false, error: blocked });
+									summary += `【拒绝删除】${blocked}\n`;
+									addMsg('未确认工作模式，删除已被拦截', 'sys err');
+									continue;
+								}
+								if (workMode === 'continue') {
+									const blocked = '当前是补充模式，只许继续画，不许删任何器件或页面。';
+									results.push({ method, ok: false, error: blocked });
+									summary += `【拒绝删除】${blocked}\n`;
+									addMsg('补充模式下不允许删除', 'sys err');
+									continue;
+								}
+							}
+
+							// 问用户一件事，并停下来等回答。
+							if (method === '__ask') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const options = Array.isArray(spec.options) ? spec.options.filter((o) => o && (o.label || o.value)) : [];
+								if (options.length === 0) {
+									results.push({ method, ok: false, error: '__ask 至少要给两个选项' });
+									continue;
+								}
+								setStatus('');
+								renderChoice(String(spec.question || '请确认'), options);
+								awaitingUser = true;
+								askedUser = true;
+								results.push({ method, ok: true, result: '已向用户提问，本轮结束' });
+								summary += `向用户提问：${spec.question || ''}\n`;
+								break;
+							}
+
+							// 列出工程里所有原理图页
+							if (method === '__pages') {
+								setStatus('正在清点图纸…');
+								try {
+									const pages = await rpc('eda.dmt_Schematic.getAllSchematicPagesInfo', []);
+									const arr = Array.isArray(pages) ? pages : [];
+									const lines = arr.map(
+										(item, i) => `${i + 1}. ${item.name || '未命名'}  uuid=${item.uuid}`,
+									);
+									results.push({
+										method,
+										ok: true,
+										result: lines.length ? lines.join('\n') : '工程里没有原理图页',
+									});
+									summary += `共 ${arr.length} 张原理图页\n${lines.join('\n')}\n`;
+									if (arr.length > 1) addMsg(`工程里有 ${arr.length} 张原理图页`, 'sys');
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+								}
+								continue;
+							}
+
+							// 删一页。最后一页不能删，删了工程就空了。
+							if (method === '__deletePage') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const target = String(spec.uuid || '');
+								const wantName = String(spec.name || '');
+								setStatus('正在删除图纸…');
+								try {
+									const pages = await rpc('eda.dmt_Schematic.getAllSchematicPagesInfo', []);
+									const arr = Array.isArray(pages) ? pages : [];
+									let page = arr.find((p) => target && p.uuid === target);
+									if (!page && wantName) page = arr.find((p) => p.name === wantName);
+									if (!page) throw new Error(`找不到这一页（uuid=${target || '-'}，name=${wantName || '-'}）`);
+									if (arr.length <= 1) throw new Error('只剩一张原理图页，不能删');
+									await rpc('eda.dmt_Schematic.deleteSchematicPage', [page.uuid]);
+									results.push({ method, ok: true, result: `已删除页 ${page.name}` });
+									summary += `删除原理图页 ${page.name}\n`;
+									addMsg(`已删除图纸「${page.name}」`, 'sys');
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `删除页失败：${error.message}\n`;
+									addMsg(`删除页失败：${error.message}`, 'sys err');
+								}
+								continue;
+							}
+
+							// 扫描可疑器件：名字乱码、空名、问号、或者根本不是器件
+							if (method === '__scan') {
+								setStatus('正在清点可疑器件…');
+								try {
+									const data = await rpc('scene', []);
+									const parts = (data && data.parts) || [];
+									const bad = parts.filter((p) => {
+										const ref = String(p.ref || '');
+										const name = String(p.name || '');
+										if (!name.trim() || name === '?') return true;
+										if (looksGarbled(name) || looksGarbled(ref)) return true;
+										if (!String(p.footprint || '').trim()) return true;
+										return false;
+									});
+									const lines = bad.map((p) => `- id=${p.id} ref=${p.ref || '?'} name=${p.name || '空'}`);
+									results.push({
+										method,
+										ok: true,
+										result: lines.length
+											? `可疑 ${bad.length} 个：\n${lines.join('\n')}`
+											: `全部 ${parts.length} 个器件都正常`,
+									});
+									summary += lines.length
+										? `可疑器件 ${bad.length} 个\n${lines.join('\n')}\n`
+										: '器件全部正常\n';
+									if (bad.length > 0) addMsg(`发现 ${bad.length} 个可疑器件`, 'sys');
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+								}
+								continue;
+							}
+
+							// 清理可疑器件。受到上面那道删除闸约束。
+							if (method === '__clean') {
+								setStatus('正在清理可疑器件…');
+								try {
+									const data = await rpc('scene', []);
+									const parts = (data && data.parts) || [];
+									const bad = parts.filter((p) => {
+										const name = String(p.name || '');
+										if (!name.trim() || name === '?') return true;
+										if (looksGarbled(name) || looksGarbled(String(p.ref || ''))) return true;
+										if (!String(p.footprint || '').trim()) return true;
+										return false;
+									});
+									if (bad.length === 0) {
+										results.push({ method, ok: true, result: '没有需要清理的器件' });
+										summary += '没有需要清理的器件\n';
+										continue;
+									}
+									await componentOp('delete', { ids: bad.map((p) => p.id) });
+									const label = bad.map((p) => p.ref || p.name || p.id).join('、');
+									results.push({ method, ok: true, result: `已删除 ${bad.length} 个可疑器件：${label}` });
+									summary += `清理了 ${bad.length} 个可疑器件：${label}\n`;
+									addMsg(`已清理 ${bad.length} 个可疑器件`, 'sys');
+									await wait(150);
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `清理失败：${error.message}\n`;
+									addMsg(`清理失败：${error.message}`, 'sys err');
+								}
+								continue;
+							}
 							// 新建一张原理图页并切过去。复杂板子按功能拆页，
 							// 别把电源和主控全挤在一张 A4 上。
 							if (method === '__newPage') {
@@ -2766,6 +2941,7 @@
 								summary += `执行 ${method} 失败：${error.message}\n`;
 							}
 						}
+						if (askedUser) break;
 						setStatus('正在整理结果…');
 						messages.push({ role: 'assistant', content: raw });
 						messages.push({ role: 'user', content: `执行结果：${JSON.stringify(results)}` });
@@ -2783,6 +2959,41 @@
 					renderDrawer();
 				}
 				return summary || '本轮没有产生动作';
+			}
+
+			/* ---- 提问卡：模型要动手之前，先让用户把话说清 ---- */
+			// 删除是不可逆的。新建还是补旧板，必须由用户点一下，
+			// 不能由模型自己揣摩。
+			function renderChoice(question, options) {
+				const chat = $('chat');
+				for (const old of chat.querySelectorAll('.choice-card')) old.remove();
+
+				const card = document.createElement('div');
+				card.className = 'form-card choice-card';
+
+				const title = document.createElement('div');
+				title.className = 'form-title';
+				title.textContent = question;
+				card.appendChild(title);
+
+				for (const option of options) {
+					const label = String(option.label || option.value || '选项');
+					const button = document.createElement('button');
+					button.textContent = label;
+					button.addEventListener('click', () => {
+						for (const b of card.querySelectorAll('button')) b.disabled = true;
+						const mode = String(option.mode || '');
+						// 只有明确说「补充」才进继续模式，其余一律当新建
+						workMode = mode === 'continue' ? 'continue' : 'new';
+						addMsg(label, 'user');
+						awaitingUser = false;
+						void runAutonomous(label);
+					});
+					card.appendChild(button);
+				}
+
+				chat.appendChild(card);
+				chat.scrollTop = chat.scrollHeight;
 			}
 
 			/* ---- 替代方案选择卡 ---- */
@@ -3017,6 +3228,11 @@
 
 						addMsg(`—— 第 ${round} 轮 ——`, 'sys');
 						await runAgent(text);
+						// 刚给用户抛了问题卡，等回答，不再自作主张往下跑
+						if (awaitingUser) {
+							addMsg('已暂停，等你选一项', 'sys');
+							break;
+						}
 						if (!autonomous) {
 							addMsg('已停止', 'sys');
 							break;
@@ -3311,7 +3527,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.40.0" });
+			post('ready', { version: "0.41.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
