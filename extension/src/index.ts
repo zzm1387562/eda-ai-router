@@ -33,11 +33,13 @@ export function openWorkbench(): void {
 
 async function openWorkbenchPanel(): Promise<void> {
 	try {
+		// 尺寸别给太大。EDA 窗口不一定占满屏幕，超了就开不出来或者开成一条缝。
+		// 标识符用驼峰，和主面板保持一致，避免某些版本对连字符处理不一致。
 		const opened = await eda.sys_IFrame.openIFrame(
 			'/iframe/workbench.html',
-			1000,
-			720,
-			'eda-ai-router-workbench',
+			900,
+			640,
+			'aiRouterWorkbench',
 			{
 				title: '虚拟工作台 · 先摆好再落到画布',
 				minimizeButton: true,
@@ -46,8 +48,10 @@ async function openWorkbenchPanel(): Promise<void> {
 			},
 		);
 		if (!opened) {
-			eda.sys_Message.showToastMessage('工作台未能打开');
+			eda.sys_Message.showToastMessage('工作台未能打开，可能窗口尺寸受限');
+			return;
 		}
+		eda.sys_Message.showToastMessage('工作台已打开');
 	} catch (error) {
 		eda.sys_Message.showToastMessage(`工作台打开失败：${String(error)}`);
 	}

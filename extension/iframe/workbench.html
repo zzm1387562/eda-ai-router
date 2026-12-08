@@ -205,6 +205,18 @@
 	</main>
 
 	<script>
+		// 脚本一旦出错，整页就是白的，用户只会说"打不开"。
+		// 把错误摊在画布上，至少能看见是什么坏了。
+		window.addEventListener('error', (event) => {
+			const stage = document.getElementById('stage');
+			if (!stage) return;
+			stage.innerHTML =
+				'<div style="padding:24px;font:13px/1.7 monospace;color:var(--bad)">' +
+				'工作台脚本出错：' +
+				String(event.message || '未知错误') +
+				'</div>';
+		});
+
 		const $ = (id) => document.getElementById(id);
 		const PLAN_KEY = 'eda-ai-router.plan.v1';
 		let seq = 0;
@@ -213,6 +225,7 @@
 		let pending = new Map();
 		let selected = null;
 		let dragging = null;
+		let dragPlan = null;
 		let autoTimer = null;
 		// 助手写进来的放置计划。有它就先摆给你看，确认了才落笔。
 		let plan = null;
@@ -279,42 +292,86 @@
 		}
 
 		// 和助手那套排版规则保持一致：按位号前缀分区，钳制在安全区，对齐 10 单位
-		function autoLayout(items) {
-			const used = { center: 0, below: 0, left: 0, right: 0, edgeLeft: 0, edgeRight: 0, other: 0 };
-			const snap = (v) => Math.round(v / 10) * 10;
-			const fitX = (v) => snap(Math.max(80, Math.min(1090, v)));
-			const fitY = (v) => snap(Math.max(60, Math.min(700, v)));
+		// 按封装猜一个初始尺寸。只用于排位置，最终以读回的引脚包围盒为准。
+		function guessSize(text) {
+			const k = String(text || '').toUpperCase();
+			if (/LQFP|TQFP|QFP/.test(k)) {
+				const pins = Number((k.match(/(\d{2,3})/) || [])[1] || 48);
+				const side = pins >= 64 ? 320 : pins >= 44 ? 280 : 220;
+				return { w: side, h: side };
+			}
+			if (/QFN|DFN/.test(k)) return { w: 240, h: 240 };
+			if (/BGA/.test(k)) return { w: 300, h: 300 };
+			if (/SOT-23|SOT23/.test(k)) return { w: 120, h: 100 };
+			if (/SOP-8|SOIC-8|SOP8/.test(k)) return { w: 170, h: 100 };
+			if (/HC-49|HC49/.test(k)) return { w: 150, h: 100 };
+			if (/5032|3225|2520/.test(k)) return { w: 130, h: 95 };
+			if (/0603/.test(k)) return { w: 85, h: 52 };
+			if (/0805/.test(k)) return { w: 100, h: 60 };
+			if (/0402/.test(k)) return { w: 70, h: 46 };
+			if (/2\.54|HDR|排针|HEADER/.test(k)) return { w: 110, h: 260 };
+			return { w: 130, h: 85 };
+		}
 
-			return items.map((item) => {
-				if (Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.y))) {
-					return { x: fitX(Number(item.x)), y: fitY(Number(item.y)) };
+		/**
+		 * 分区排版，间距由器件尺寸决定，不再是固定值。
+		 * 旧版 U 类固定 150、C 类固定 70，而 LQFP48 的框有 280 高，
+		 * 必然叠在一起——这就是"挤成一堆"的直接原因。
+		 */
+		function layoutWithSizes(entries) {
+			const zones = {
+				center: { x: 585, y: 140, col: 0 },
+				left: { x: 285, y: 150, col: 0 },
+				right: { x: 890, y: 150, col: 0 },
+				below: { x: 585, y: 640, col: 0 },
+				edgeLeft: { x: 140, y: 190, col: 0 },
+				edgeRight: { x: 1040, y: 190, col: 0 },
+			};
+			const clampX = (v) => Math.max(90, Math.min(1080, Math.round(v / 10) * 10));
+			const clampY = (v) => Math.max(70, Math.min(700, Math.round(v / 10) * 10));
+
+			return entries.map((entry) => {
+				if (entry.locked && Number.isFinite(Number(entry.x)) && Number.isFinite(Number(entry.y))) {
+					return { x: clampX(Number(entry.x)), y: clampY(Number(entry.y)) };
 				}
-				const head = String(item.ref || '').toUpperCase().charAt(0);
-				let pos;
-				if (head === 'U' || head === 'I') {
-					pos = { x: 585, y: 340 + used.center * 150 };
-					used.center += 1;
-				} else if (head === 'Y' || head === 'X') {
-					pos = { x: 585, y: 600 + used.below * 70 };
-					used.below += 1;
-				} else if (head === 'C') {
-					pos = { x: 320, y: 200 + used.left * 70 };
-					used.left += 1;
-				} else if (head === 'R') {
-					pos = { x: 860, y: 200 + used.right * 70 };
-					used.right += 1;
-				} else if (head === 'J' || head === 'P') {
-					pos = { x: 130, y: 240 + used.edgeLeft * 100 };
-					used.edgeLeft += 1;
-				} else if (head === 'D' || head === 'L') {
-					pos = { x: 1030, y: 240 + used.edgeRight * 90 };
-					used.edgeRight += 1;
-				} else {
-					pos = { x: 860, y: 560 + used.other * 70 };
-					used.other += 1;
+				const head = String(entry.ref || '').toUpperCase().charAt(0);
+				let key = 'right';
+				if (head === 'U' || head === 'I') key = 'center';
+				else if (head === 'C') key = 'left';
+				else if (head === 'R') key = 'right';
+				else if (head === 'Y' || head === 'X') key = 'below';
+				else if (head === 'J' || head === 'P') key = 'edgeLeft';
+				else if (head === 'D' || head === 'L') key = 'edgeRight';
+
+				const zone = zones[key];
+				const size = entry.size || guessSize(entry.keyword);
+				let x = zone.x;
+				let y = zone.y;
+
+				// 竖排放不下就换一列，往中间靠
+				if (y + size.h / 2 > 700) {
+					zone.col += 1;
+					zone.y = key === 'below' ? 640 : 140;
+					const shift = zone.col * 140;
+					x = key === 'left' || key === 'edgeLeft' ? zone.x + shift : zone.x - shift;
+					y = zone.y;
 				}
-				return { x: fitX(pos.x), y: fitY(pos.y) };
+
+				zone.y = y + size.h + 45;
+				return { x: clampX(x), y: clampY(y) };
 			});
+		}
+
+		function autoLayout(items) {
+			return layoutWithSizes(
+				items.map((item) => ({
+					ref: item.ref,
+					keyword: item.keyword,
+					x: item.x,
+					y: item.y,
+					size: guessSize(item.keyword),
+				})),
+			);
 		}
 
 		function looksGarbled(text) {
@@ -412,53 +469,200 @@
 			});
 		}
 
+		// 读回真实引脚包围盒，同列纵向重叠就把后面的往下推。
+		// 猜想尺寸只能排个大概，真正准的是这一步。
+		async function refineOverlaps(records) {
+			const boxes = [];
+			for (const rec of records) {
+				const pins = await rpc('eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId', [rec.id]).catch(() => []);
+				const list = Array.isArray(pins) ? pins : [];
+				let box;
+				if (list.length > 0) {
+					const xs = list.map((p) => Number(p.x) || 0);
+					const ys = list.map((p) => Number(p.y) || 0);
+					const minX = Math.min.apply(null, xs);
+					const maxX = Math.max.apply(null, xs);
+					const minY = Math.min.apply(null, ys);
+					const maxY = Math.max.apply(null, ys);
+					box = { x: minX - 18, y: minY - 18, w: maxX - minX + 36, h: maxY - minY + 36 };
+				} else {
+					box = { x: rec.x - 50, y: rec.y - 40, w: 100, h: 80 };
+				}
+				boxes.push({ id: rec.id, ref: rec.ref, x: rec.x, y: rec.y, box });
+			}
+
+			// 按 x 聚成列。同一列才需要互相避让，跨列挪反而更乱。
+			const columns = [];
+			for (const item of boxes) {
+				const cx = item.box.x + item.box.w / 2;
+				let col = columns.find((c) => Math.abs(c.cx - cx) < 90);
+				if (!col) {
+					col = { cx, items: [] };
+					columns.push(col);
+				}
+				col.items.push(item);
+			}
+
+			const moves = [];
+			for (const col of columns) {
+				col.items.sort((a, b) => a.box.y - b.box.y);
+				for (let i = 1; i < col.items.length; i += 1) {
+					const prev = col.items[i - 1];
+					const cur = col.items[i];
+					const needTop = prev.box.y + prev.box.h + 30;
+					if (cur.box.y < needTop) {
+						const dy = needTop - cur.box.y;
+						cur.box.y += dy;
+						cur.y += dy;
+						moves.push({ id: cur.id, x: cur.x, y: cur.y });
+					}
+				}
+			}
+
+			if (moves.length === 0) {
+				log('避让检查：没有重叠');
+				return;
+			}
+			try {
+				await moveParts(moves);
+				log(`避让调整：${moves.length} 个器件下移`);
+				await new Promise((resolve) => setTimeout(resolve, 250));
+			} catch (error) {
+				log(`避让失败：${error.message}`);
+			}
+		}
+
+		// 按网络表连线。以第一个引脚为源，向其余引脚拉 L 形折线。
+		async function drawNets(nets, records) {
+			const pinsByRef = new Map();
+			for (const rec of records) {
+				const pins = await rpc('eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId', [rec.id]).catch(() => []);
+				const map = new Map();
+				for (const pin of Array.isArray(pins) ? pins : []) {
+					map.set(String(pin.pinNumber || ''), { x: Number(pin.x) || 0, y: Number(pin.y) || 0 });
+				}
+				pinsByRef.set(rec.ref, map);
+			}
+
+			let drawn = 0;
+			let missed = 0;
+			for (const net of nets) {
+				const name = String(net.name || '');
+				const specs = Array.isArray(net.pins) ? net.pins : [];
+				const points = [];
+				for (const spec of specs) {
+					const text = String(spec);
+					const dot = text.lastIndexOf('.');
+					if (dot < 0) continue;
+					const ref = text.slice(0, dot);
+					const pin = text.slice(dot + 1);
+					const hit = pinsByRef.get(ref) && pinsByRef.get(ref).get(pin);
+					if (hit) points.push(hit);
+					else missed += 1;
+				}
+				if (points.length < 2) continue;
+
+				for (let i = 1; i < points.length; i += 1) {
+					const a = points[0];
+					const b = points[i];
+					const midX = Math.round((a.x + b.x) / 2 / 10) * 10;
+					const line = [
+						[a.x, a.y],
+						[midX, a.y],
+						[midX, b.y],
+						[b.x, b.y],
+					];
+					await rpc('eda.sch_PrimitiveWire.create', [line, name]).catch(() => {});
+					drawn += 1;
+				}
+			}
+			log(`连线：画了 ${drawn} 段${missed ? `，${missed} 个引脚没找到` : ''}`);
+		}
+
 		async function runPlan() {
 			if (!plan || plan.items.length === 0) return;
 
 			const btn = $('runPlan');
 			btn.disabled = true;
-			btn.textContent = '执行中…';
 
 			const okList = [];
 			const failList = [];
+			const records = [];
 
-			for (let i = 0; i < plan.items.length; i += 1) {
-				const item = plan.items[i];
-				const ref = String(item.ref || '');
-				const pos = planPos.get(ref) || { x: Number(item.x) || 585, y: Number(item.y) || 412 };
-				btn.textContent = `执行中 ${i + 1}/${plan.items.length}`;
-
-				try {
+			try {
+				// 一、先把器件全搜出来。尺寸取自真实封装，不是按关键词猜。
+				btn.textContent = '搜索器件…';
+				const resolved = [];
+				for (const item of plan.items) {
 					const device = await searchBestDevice(item.keyword);
 					if (!device) {
-						failList.push(`${ref || item.keyword}：搜不到可用器件`);
+						failList.push(`${item.ref || item.keyword}：搜不到可用器件`);
 						continue;
 					}
-					const prim = await rpc('eda.sch_PrimitiveComponent.create', [
-						{ libraryUuid: device.libraryUuid, uuid: device.uuid },
-						pos.x,
-						pos.y,
-						null,
-						0,
-						false,
-						true,
-						true,
-					]);
-					if (!prim || !prim.primitiveId) {
-						failList.push(`${ref || device.name}：没有返回 primitiveId`);
-						continue;
-					}
-					if (ref) {
-						try {
-							await setDesignator([prim.primitiveId], [ref]);
-						} catch {
-							/* 位号设不上不算放置失败 */
-						}
-					}
-					okList.push(`${ref || device.name}(${device.name})`);
-				} catch (error) {
-					failList.push(`${ref || item.keyword}：${error.message}`);
+					const hint = [device.footprint, device.footprintName, device.name, item.keyword]
+						.filter(Boolean)
+						.join(' ');
+					resolved.push({ item, device, size: guessSize(hint) });
 				}
+
+				// 二、按真实尺寸排位置。你拖动过的坐标优先保留。
+				const entries = resolved.map(({ item, size }) => {
+					const ref = String(item.ref || '');
+					const drag = planPos.get(ref);
+					return {
+						ref,
+						keyword: item.keyword,
+						x: drag ? drag.x : item.x,
+						y: drag ? drag.y : item.y,
+						size,
+						locked: Boolean(drag),
+					};
+				});
+				const layout = layoutWithSizes(entries);
+
+				// 三、逐个落笔
+				for (let i = 0; i < resolved.length; i += 1) {
+					const { item, device } = resolved[i];
+					const pos = layout[i];
+					const ref = String(item.ref || '');
+					btn.textContent = `放置 ${i + 1}/${resolved.length}`;
+					try {
+						const prim = await rpc('eda.sch_PrimitiveComponent.create', [
+							{ libraryUuid: device.libraryUuid, uuid: device.uuid },
+							pos.x,
+							pos.y,
+							null,
+							0,
+							false,
+							true,
+							true,
+						]);
+						if (!prim || !prim.primitiveId) {
+							failList.push(`${ref || device.name}：没有返回 id`);
+							continue;
+						}
+						if (ref) await setDesignator([prim.primitiveId], [ref]).catch(() => {});
+						records.push({ id: prim.primitiveId, ref: ref || String(device.name), x: pos.x, y: pos.y });
+						okList.push(ref || device.name);
+					} catch (error) {
+						failList.push(`${ref || item.keyword}：${error.message}`);
+					}
+				}
+
+				// 四、读回真实包围盒，重叠就下推
+				if (records.length > 1) {
+					btn.textContent = '检查避让…';
+					await refineOverlaps(records);
+				}
+
+				// 五、连线
+				const nets = Array.isArray(plan.nets) ? plan.nets : [];
+				if (nets.length > 0 && records.length > 0) {
+					btn.textContent = '连线…';
+					await drawNets(nets, records);
+				}
+			} catch (error) {
+				log(`执行中断：${error.message}`);
 			}
 
 			btn.textContent = '执行计划';
@@ -590,14 +794,18 @@
 				svg.appendChild(g);
 			}
 
-			// 计划预览画在最上层：虚线框表示还没落笔的位置
+			// 计划预览画在最上层：虚线框表示还没落笔的位置，可以直接拖
 			if (plan && plan.items.length) {
 				for (const item of plan.items) {
 					const ref = String(item.ref || '');
-					const pos = planPos.get(ref) || { x: 585, y: 412 };
-					const w = 100;
-					const h = 66;
-					svg.appendChild(el('rect', {
+					const key = ref || String(item.keyword || '');
+					const pos = planPos.get(key) || { x: 585, y: 412 };
+					const size = guessSize(item.keyword);
+					const w = Math.max(size.w, 90);
+					const h = Math.max(size.h, 60);
+
+					const g = el('g', { 'data-plan-ref': key, style: 'cursor:move' });
+					g.appendChild(el('rect', {
 						x: pos.x - w / 2, y: pos.y - h / 2, width: w, height: h,
 						rx: 5, fill: 'rgba(76,154,255,.10)',
 						stroke: '#4c9aff', 'stroke-width': 2, 'stroke-dasharray': '8 5',
@@ -607,7 +815,8 @@
 						fill: '#2f6fd0', 'font-size': 14, 'font-weight': 600,
 					});
 					label.textContent = `${ref || '?'} ${item.keyword || ''}`;
-					svg.appendChild(label);
+					g.appendChild(label);
+					svg.appendChild(g);
 				}
 			}
 		}
@@ -781,6 +990,17 @@
 		}
 
 		$('canvas').addEventListener('mousedown', (evt) => {
+			// 计划框画在最上层，拖它不等于拖真器件，先判断
+			const planTarget = evt.target.closest('g[data-plan-ref]');
+			if (planTarget) {
+				const key = planTarget.getAttribute('data-plan-ref');
+				const base = planPos.get(key) || { x: 585, y: 412 };
+				const at = toSvg(evt);
+				dragPlan = { key, dx: base.x - at.x, dy: base.y - at.y };
+				evt.preventDefault();
+				return;
+			}
+
 			if (!scene || !scene.ok) return;
 			const target = evt.target.closest('g[data-ref]');
 			if (!target) return;
@@ -794,6 +1014,16 @@
 		});
 
 		window.addEventListener('mousemove', (evt) => {
+			if (dragPlan) {
+				const at = toSvg(evt);
+				const snap = (v) => Math.round(v / 10) * 10;
+				planPos.set(dragPlan.key, {
+					x: snap(Math.max(90, Math.min(1080, at.x + dragPlan.dx))),
+					y: snap(Math.max(70, Math.min(700, at.y + dragPlan.dy))),
+				});
+				render();
+				return;
+			}
 			if (!dragging) return;
 			const at = toSvg(evt);
 			const snap = (v) => Math.round(v / 10) * 10;
@@ -806,6 +1036,10 @@
 		});
 
 		window.addEventListener('mouseup', () => {
+			if (dragPlan) {
+				dragPlan = null;
+				return;
+			}
 			if (!dragging) return;
 			dragging = null;
 			renderList();
@@ -861,10 +1095,12 @@
 		if (plan) {
 			const positions = autoLayout(plan.items);
 			plan.items.forEach((item, i) => {
-				planPos.set(String(item.ref || `#${i}`), positions[i]);
+				const key = String(item.ref || String(item.keyword || `#${i}`));
+				planPos.set(key, positions[i]);
 			});
 			renderPlanBar();
-			log(`读到放置计划：${plan.items.length} 个器件，确认后才会落笔`);
+			const netCount = Array.isArray(plan.nets) ? plan.nets.length : 0;
+			log(`读到放置计划：${plan.items.length} 个器件、${netCount} 条网络，确认后才会落笔`);
 		}
 
 		$('runPlan').addEventListener('click', () => {

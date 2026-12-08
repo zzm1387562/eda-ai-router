@@ -1515,6 +1515,10 @@
 				'  keyword 用型号或规格词（如 "STM32F103C8T6"、"100nF 0603"、"AMS1117-3.3"），',
 				'  也可以直接给立创编号（如 "C8734"），按编号精确取件最可靠。',
 				'  不要用"滤波电容""主控芯片"这种中文描述，搜出来多是命名混乱的库器件，会显示成乱码。',
+				'  可以带网络表，带了工作台就顺手连线：',
+				'  {"items":[...], "nets":[{"name":"VCC","pins":["U1.1","C1.1","C2.1"]}]}',
+				'  pins 写成「位号.引脚号」。引脚号必须来自真实器件资料，不确定就先不写这条网络。',
+				'  网络名要有意义：VCC、GND、NRST、OSC_IN，不要用 NET1、NET2。',
 				'__place -> [{"keyword":"搜索词","ref":"U1"}]  只放一个，直接落到画布，不经过计划。',
 				'  只有"放一个看效果"才用，常规别用，慢十倍。',
 				'  这两条都会自动打位号，不要直接用 sch_PrimitiveComponent.create，那条路出来全是 U?。',
@@ -2035,11 +2039,11 @@
 				}
 			}
 
-			function writePlan(items, review) {
+			function writePlan(items, review, nets) {
 				try {
 					localStorage.setItem(
 						PLAN_KEY,
-						JSON.stringify({ createdAt: Date.now(), items, review: review || null }),
+						JSON.stringify({ createdAt: Date.now(), items, nets: nets || [], review: review || null }),
 					);
 				} catch {
 					/* 存不下就放弃，不影响对话 */
@@ -2291,19 +2295,26 @@
 				'5. 封装与焊接方式是否相容：手焊不能选 0201、QFN 密脚、BGA',
 				'6. 位号前缀是否用错：电阻写成 C、电容写成 R 这种',
 				'7. 器件数量与功能是否相称，有没有明显多余或漏掉的关键件',
+				'8. 网络表是否覆盖了电源、地、晶振两端、复位、下载口；没给网络表就直接指出来',
 				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
 				'{"ok":true,"verdict":"pass|warn|fail","issues":["一条一句的具体问题"],"summary":"一句话结论"}',
 				'没问题就 verdict=pass，issues 给空数组。',
 				'不要写"布局合理""整体可行"这种空话，要么指出具体缺什么，要么说通过。',
 			].join('\n');
 
-			async function runAudit(items, requirement) {
+			async function runAudit(items, requirement, nets) {
 				const lines = items.map((item) => `${item.ref || '?'}  ${item.keyword}`);
+				const netLines = (Array.isArray(nets) ? nets : []).map(
+					(net) => `${net.name || '未命名'}：${(net.pins || []).join(' → ')}`,
+				);
 				const task = [
 					`用户需求：${requirement || '（未提供，按通用最小系统判断）'}`,
 					'',
 					'准备放置的器件清单：',
 					...lines,
+					'',
+					netLines.length > 0 ? '网络表：' : '（这次没有给网络表，请指出缺了哪些连接）',
+					...netLines,
 				].join('\n');
 
 				const raw = await callModel(
@@ -2778,13 +2789,23 @@
 									continue;
 								}
 								const merged = mergePlan(readPlanItems(), clean);
-								writePlan(merged);
+
+								// 网络表可选。给了就连线，没给就只放器件。
+								const rawNets = Array.isArray(spec.nets) ? spec.nets : [];
+								const cleanNets = rawNets
+									.filter((net) => net && Array.isArray(net.pins) && net.pins.length >= 2)
+									.map((net) => ({
+										name: String(net.name || ''),
+										pins: net.pins.map(String),
+									}));
+
+								writePlan(merged, null, cleanNets);
 
 								// 每次出计划都必须过独立审核。这是硬要求，不跳步。
 								setStatus('正在审核方案…');
 								let review;
 								try {
-									review = await runAudit(merged, userText);
+									review = await runAudit(merged, userText, cleanNets);
 								} catch (error) {
 									review = {
 										ok: false,
@@ -2793,7 +2814,7 @@
 										summary: '',
 									};
 								}
-								writePlan(merged, review);
+								writePlan(merged, review, cleanNets);
 
 								const names = clean.map((item) => item.ref || item.keyword).join('、');
 								const issueText = review.issues.length ? ` 待确认：${review.issues.join('；')}` : ' 没发现问题。';
@@ -3864,7 +3885,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.46.0" });
+			post('ready', { version: "0.47.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
