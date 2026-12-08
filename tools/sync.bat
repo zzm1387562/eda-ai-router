@@ -11,6 +11,18 @@ if not defined GITDIR (
   goto :done
 )
 set "PATH=%GITDIR%;%PATH%"
+set "CURLDIR=%GITDIR%"
+if exist "%GITDIR%\..\..\usr\bin\curl.exe" set "CURLDIR=%GITDIR%\..\..\usr\bin"
+
+rem github.com direct connect is often blocked on this network.
+rem probe common local proxy ports first, use the first one that reaches github.
+set "GITPROXY="
+call :findproxy
+if defined GITPROXY (
+  echo proxy ok >> "%LOG%"
+) else (
+  echo proxy none >> "%LOG%"
+)
 
 git add -A
 git diff --cached --quiet
@@ -25,7 +37,7 @@ if not %errorlevel%==0 (
   goto :done
 )
 
-git push origin main >> "%LOG%" 2>&1
+git %GITPROXY% push origin main >> "%LOG%" 2>&1
 if %errorlevel%==0 (
   echo pushed >> "%LOG%"
 ) else (
@@ -33,6 +45,15 @@ if %errorlevel%==0 (
 )
 
 goto :done
+
+:findproxy
+for %%P in (7890 7891 10809 10808 1080 2080) do (
+  if not defined GITPROXY (
+    "%CURLDIR%\curl.exe" -s -o NUL -m 4 -x "http://127.0.0.1:%%P" https://github.com
+    if not errorlevel 1 set "GITPROXY=-c http.proxy=http://127.0.0.1:%%P -c https.proxy=http://127.0.0.1:%%P"
+  )
+)
+goto :eof
 
 :findgit
 rem Prefer a real Git installation. Fall back to the PortableGit shipped
