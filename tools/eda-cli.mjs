@@ -9,6 +9,7 @@
  * 可用命令由扩展的命令表决定，发 ping 能看到当前全部。
  */
 
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 
@@ -40,6 +41,29 @@ function parseArgv() {
 		}
 		args[key] = next;
 		i += 1;
+	}
+	// call 命令的 --args 是 JSON 数组字符串，这里转成真数组
+	// 参数里带字符串时 cmd 的引号很难写，所以也支持 --argsFile 从文件读
+	if (typeof args.argsFile === 'string') {
+		try {
+			args.args = JSON.parse(readFileSync(args.argsFile, 'utf8'));
+		} catch (error) {
+			console.error(`读不了参数文件 ${args.argsFile}: ${error.message}`);
+			process.exit(2);
+		}
+		delete args.argsFile;
+	}
+	if (typeof args.args === 'string') {
+		try {
+			args.args = JSON.parse(args.args);
+		} catch {
+			console.error('--args 必须是合法 JSON，例如: --args "[1,0,0,100,0,10,false]"');
+			process.exit(2);
+		}
+	}
+	if (!Array.isArray(args.args) && args.args !== undefined) {
+		console.error('--args 必须是 JSON 数组');
+		process.exit(2);
 	}
 	return { name, args };
 }

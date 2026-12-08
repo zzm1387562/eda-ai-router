@@ -175,7 +175,90 @@ const COMMANDS: Record<string, Command> = {
 		connected,
 		commands: Object.keys(COMMANDS).sort(),
 	}),
+
+	// ---- 通用反射层，自由度就靠这三条 ----
+	// call: 按字符串路径调用 eda 的任意方法，参数原样透传
+	//   {"path":"pcb_PrimitiveLine.create","args":[net,layer,x1,y1,x2,y2,w,false]}
+	'call': async (args) => {
+		const path = String(args.path ?? '');
+		const callArgs = Array.isArray(args.args) ? args.args : [];
+		return await invokePath(path, callArgs);
+	},
+
+	// get: 读任意属性，用来探查对象结构和当前状态
+	'get': async (args) => readPath(String(args.path ?? '')),
+
+	// methods: 列出一个对象上所有可调用的方法名，用来发现能力
+	'methods': async (args) => listMethods(String(args.path ?? 'eda')),
 };
+
+function resolveOwner(path: string): { owner: Record<string, unknown>; method: string } {
+	const parts = path.split('.').map((s) => s.trim()).filter(Boolean);
+	if (parts[0] !== 'eda') {
+		throw new Error(`只允许访问 eda 命名空间，收到：${path}`);
+	}
+	if (parts.length < 2) {
+		throw new Error(`路径至少要写到方法名，例如 pcb_PrimitiveLine.create`);
+	}
+	let cursor: unknown = eda;
+	for (const key of parts.slice(1, -1)) {
+		if (cursor === null || cursor === undefined) {
+			throw new Error(`路径不存在：${path}`);
+		}
+		cursor = (cursor as Record<string, unknown>)[key];
+	}
+	if (cursor === null || cursor === undefined || typeof cursor !== 'object') {
+		throw new Error(`路径上的对象不存在：${path}`);
+	}
+	return { owner: cursor as Record<string, unknown>, method: parts[parts.length - 1] };
+}
+
+async function invokePath(path: string, callArgs: unknown[]): Promise<unknown> {
+	const { owner, method } = resolveOwner(path);
+	const fn = owner[method];
+	if (typeof fn !== 'function') {
+		throw new Error(`${path} 不是方法，用 methods 命令看看有哪些`);
+	}
+	return await (fn as (...a: unknown[]) => unknown).apply(owner, callArgs);
+}
+
+function readPath(path: string): unknown {
+	const parts = path.split('.').map((s) => s.trim()).filter(Boolean);
+	if (parts[0] !== 'eda') {
+		throw new Error(`只允许访问 eda 命名空间，收到：${path}`);
+	}
+	let cursor: unknown = eda;
+	for (const key of parts.slice(1)) {
+		if (cursor === null || cursor === undefined) {
+			return undefined;
+		}
+		cursor = (cursor as Record<string, unknown>)[key];
+	}
+	return cursor;
+}
+
+function listMethods(path: string): string[] {
+	const target = readPath(path);
+	if (!target || (typeof target !== 'object' && typeof target !== 'function')) {
+		throw new Error(`${path} 不是一个对象`);
+	}
+	const names = new Set<string>();
+	let cursor: object | null = target as object;
+	while (cursor && cursor !== Object.prototype) {
+		for (const key of Object.getOwnPropertyNames(cursor)) {
+			try {
+				const value = (target as Record<string, unknown>)[key];
+				if (typeof value === 'function') {
+					names.add(key);
+				}
+			} catch {
+				// getter 抛错就跳过
+			}
+		}
+		cursor = Object.getPrototypeOf(cursor);
+	}
+	return Array.from(names).sort();
+}
 
 interface CommandRequest {
 	type: 'command';
