@@ -527,7 +527,8 @@
 				margin-top: 5px;
 			}
 
-			#ctxMenu {
+			#ctxMenu,
+			#convMenu {
 				position: absolute;
 				display: none;
 				min-width: 130px;
@@ -538,16 +539,19 @@
 				z-index: 40;
 				box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 			}
-			#ctxMenu.open {
+			#ctxMenu.open,
+			#convMenu.open {
 				display: block;
 			}
-			#ctxMenu div {
+			#ctxMenu div,
+			#convMenu div {
 				padding: 6px 10px;
 				border-radius: 5px;
 				font-size: 12.5px;
 				cursor: pointer;
 			}
-			#ctxMenu div:hover {
+			#ctxMenu div:hover,
+			#convMenu div:hover {
 				background: var(--border);
 			}
 		</style>
@@ -716,6 +720,10 @@
 			<div data-act="delete">从列表移除</div>
 		</div>
 
+		<div id="convMenu">
+			<div data-act="delete-conv">删除这段对话</div>
+		</div>
+
 		<script>
 			const $ = (id) => document.getElementById(id);
 			const CFG_KEY = 'eda-ai-router.config.v2';
@@ -771,12 +779,22 @@
 			}
 			function saveState() {
 				try {
-					localStorage.setItem(STATE_KEY, JSON.stringify(state));
+					// 只有用户真正说过话的会话才落盘。
+					// 系统提示（切页、跳过、报错）不算，否则一打开就冒出一堆空对话。
+					const snapshot = {
+						...state,
+						conversations: state.conversations.filter((c) =>
+							c.messages.some((m) => m.kind === 'user'),
+						),
+					};
+					localStorage.setItem(STATE_KEY, JSON.stringify(snapshot));
 				} catch {
 					// 写不下就裁到最近 20 个会话再试一次，还失败就放弃，不影响当前对话
 					try {
-						state.conversations = state.conversations.slice(-20);
-						localStorage.setItem(STATE_KEY, JSON.stringify(state));
+						const kept = state.conversations
+							.filter((c) => c.messages.some((m) => m.kind === 'user'))
+							.slice(-20);
+						localStorage.setItem(STATE_KEY, JSON.stringify({ ...state, conversations: kept }));
 					} catch {
 						/* 放弃持久化 */
 					}
@@ -997,6 +1015,10 @@
 							renderDrawer();
 							$('drawer').classList.remove('open');
 						});
+						row.addEventListener('contextmenu', (event) => {
+							event.preventDefault();
+							showConvMenu(event, conv.id);
+						});
 						body.appendChild(row);
 					}
 					return;
@@ -1127,7 +1149,42 @@
 				menu.style.top = `${Math.max(4, Math.min(event.clientY - rect.top, rect.height - 110))}px`;
 			}
 
-			document.addEventListener('click', () => $('ctxMenu').classList.remove('open'));
+			document.addEventListener('click', () => {
+				$('ctxMenu').classList.remove('open');
+				$('convMenu').classList.remove('open');
+			});
+
+			/* ---- 对话右键菜单 ---- */
+			let convTarget = null;
+
+			function showConvMenu(event, id) {
+				convTarget = id;
+				const menu = $('convMenu');
+				menu.classList.add('open');
+				const rect = document.body.getBoundingClientRect();
+				menu.style.left = `${Math.max(4, Math.min(event.clientX - rect.left, rect.width - 160))}px`;
+				menu.style.top = `${Math.max(4, Math.min(event.clientY - rect.top, rect.height - 60))}px`;
+			}
+
+			$('convMenu').addEventListener('click', (event) => {
+				if (event.target.dataset.act !== 'delete-conv' || !convTarget) return;
+				const id = convTarget;
+				convTarget = null;
+				$('convMenu').classList.remove('open');
+				deleteConversation(id);
+			});
+
+			function deleteConversation(id) {
+				state.conversations = state.conversations.filter((c) => c.id !== id);
+				if (state.currentId === id) state.currentId = null;
+				saveState();
+				if (!state.currentId) {
+					newConversation();
+				} else {
+					renderChat();
+					renderDrawer();
+				}
+			}
 
 			$('ctxMenu').addEventListener('click', (event) => {
 				const act = event.target.dataset.act;
@@ -2341,10 +2398,12 @@
 
 			paintSettings();
 			setConnected(false);
-			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
-			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
+			// 每次打开都从新对话开始。没说过话的一律不保留。
+			state.conversations = state.conversations.filter((c) =>
+				c.messages.some((m) => m.kind === 'user'),
+			);
 			newConversation();
-			post('ready', { version: "0.29.0" });
+			post('ready', { version: "0.30.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
