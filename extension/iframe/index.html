@@ -1248,6 +1248,12 @@
 				'再次强调格式：整个回复只能是那一个 JSON 对象，第一个字符是 {，最后一个字符是 }，',
 				'不要把 JSON 包在代码块里，不要在前后写任何说明文字。写不进去的信息就放进 reply 字段里。',
 				'',
+				'【build 阶段的执行纪律】',
+				'createProject 会自动创建一块板子（Board1，已经带原理图页和 PCB），不要再调 createBoard，不然会多出一块空板。',
+				'建完工程要 openProject 打开，再 getCurrentProjectInfo 拿到 schematic.page[0].uuid，用 openDocument 打开那个页面，之后才能放器件。',
+				'build 阶段要连着做完，不要中途停下来等用户确认。同一个动作连续失败两次才停手。',
+				'收尾时给一句话总结：放了几个器件、连了几条线、还有什么没做。',
+				'',
 				'【reply 怎么写】这是硬要求：最多两句话，60 字以内，只讲当前这一步在做什么，或者刚发现了什么要紧的事。',
 				'不要复述历史，不要罗列检查项，不要写「两点提醒请留意」这类长篇，不要重复上一轮说过的话。',
 				'选型细节、参数核对、价格说明这些内容留给 quote 阶段的器件表，不要塞进 reply。',
@@ -1381,7 +1387,7 @@
 				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...trimmed];
 
 				try {
-					for (let step = 0; step < 6; step += 1) {
+					for (let step = 0; step < 10; step += 1) {
 						setStatus('正在思考…');
 						const raw = await callModel(messages);
 						const parsed = parseModelJson(raw);
@@ -1419,6 +1425,21 @@
 							// 只认一个的话它会静默传空数组，动作看起来执行了其实没参数
 							const rawArgs = action.args ?? action.params ?? action.arguments;
 							const args = Array.isArray(rawArgs) ? rawArgs : [];
+							// createProject 自带一块板，模型常画蛇添足再建一块空板。
+							// 这里直接拦掉，比靠提示词自觉可靠。
+							if (method === 'dmt_Board.createBoard') {
+								try {
+									const project = await rpc('eda.dmt_Project.getCurrentProjectInfo', []);
+									const boards = (project?.data || []).filter((d) => d.itemType === 'Board');
+									if (boards.length > 0) {
+										summary += `工程已有 ${boards.length} 块板，跳过 createBoard\n`;
+										results.push({ method, ok: true, result: '已跳过：工程自带板子' });
+										continue;
+									}
+								} catch {
+									/* 读不到就照常执行 */
+								}
+							}
 							setStatus(describeAction(method, args));
 							try {
 								const value = await rpc(`eda.${method}`, args);
@@ -1904,7 +1925,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.22.0" });
+			post('ready', { version: "0.23.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
