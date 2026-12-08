@@ -11,11 +11,9 @@ if not defined GITDIR (
   goto :done
 )
 set "PATH=%GITDIR%;%PATH%"
-set "CURLDIR=%GITDIR%"
-if exist "%GITDIR%\..\..\usr\bin\curl.exe" set "CURLDIR=%GITDIR%\..\..\usr\bin"
 
 rem github.com direct connect is often blocked on this network.
-rem probe common local proxy ports first, use the first one that reaches github.
+rem PortableGit ships no curl.exe, so probe the proxy with git itself.
 set "GITPROXY="
 call :findproxy
 if defined GITPROXY (
@@ -47,12 +45,9 @@ if %errorlevel%==0 (
 goto :done
 
 :findproxy
-for %%P in (7890 7891 10809 10808 1080 2080) do (
-  if not defined GITPROXY (
-    "%CURLDIR%\curl.exe" -s -o NUL -m 4 -x "http://127.0.0.1:%%P" https://github.com
-    if not errorlevel 1 set "GITPROXY=-c http.proxy=http://127.0.0.1:%%P -c https.proxy=http://127.0.0.1:%%P"
-  )
-)
+rem One cheap probe on the usual Clash port. If it answers, use it.
+git -c http.proxy=http://127.0.0.1:7890 -c https.proxy=http://127.0.0.1:7890 ls-remote --heads origin >NUL 2>&1
+if not errorlevel 1 set "GITPROXY=-c http.proxy=http://127.0.0.1:7890 -c https.proxy=http://127.0.0.1:7890"
 goto :eof
 
 :findgit
