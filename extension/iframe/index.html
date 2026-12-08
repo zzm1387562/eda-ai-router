@@ -519,7 +519,7 @@
 
 		<footer>
 			<textarea id="input" rows="1" placeholder="说说你要做什么板子"></textarea>
-			<button id="loopBtn" title="执行与评审交替，最多 10 轮">↻ 迭代</button>
+			<button id="loopBtn" title="联网核实当前方案：器件是否存在、参数是否匹配、价格是否在预算内">↻ 核实</button>
 			<button class="primary" id="send">发送</button>
 		</footer>
 
@@ -578,6 +578,18 @@
 					</label>
 					<div id="libList"></div>
 					<p class="hint" id="libHint">选择自定义后，会列出你 EDA 里已安装的库。</p>
+				</div>
+				<div class="group">
+					<div class="group-title">方案核实</div>
+					<div class="slider-head">
+						<span>点「核实」时联网查证的轮数</span>
+						<b id="reviewRoundsValue">3</b>
+					</div>
+					<input type="range" id="reviewRounds" min="1" max="8" step="1" value="3" />
+					<div class="scale"><span>1 轮</span><span>8 轮</span></div>
+					<p class="hint">
+						每轮查一件事：器件是否真实存在、参数是否匹配场景、价格是否在预算内、封装能不能手焊。会联网搜索并给出结论。
+					</p>
 				</div>
 				<div class="group">
 					<div class="group-title">默认布线强度</div>
@@ -640,6 +652,7 @@
 				thinking: false,
 				baseUrl: '',
 				strength: 50,
+				reviewRounds: 3,
 				libMode: 'official',
 				libUuids: [],
 			};
@@ -1179,19 +1192,23 @@
 			// 「停止」要能真中断请求，靠 looping 标志只是不再发下一轮
 			let currentAbort = null;
 
-			async function callModel(messages) {
+			async function callModel(messages, options = {}) {
+				const useThinking =
+					options.thinking === undefined ? Boolean(config.thinking) : Boolean(options.thinking);
 				currentAbort = new AbortController();
 				try {
 					const response = await fetch(apiUrl(), {
 						method: 'POST',
 						headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
 						body: JSON.stringify({
-							model: config.model || 'deepseek-flash',
+							model: options.model || config.model || 'deepseek-flash',
 							messages,
-							temperature: 0.3,
+							temperature: options.temperature ?? 0.3,
 							stream: false,
 							// V4 把「是否思考」收进参数，不再靠两个模型名区分
-							...(config.thinking ? { thinking: { type: 'enabled' } } : {}),
+							...(useThinking ? { thinking: { type: 'enabled' } } : {}),
+							// 声明 deepseek_web_search 后，模型会自己决定何时联网
+							...(options.tools ? { tools: options.tools } : {}),
 						}),
 						signal: currentAbort.signal,
 					});
@@ -1356,41 +1373,39 @@
 				return summary || '本轮没有产生动作';
 			}
 
-			/* ---- 评审智能体：拿到执行成果后决定下一步 ---- */
-			const CRITIC_PROMPT = [
-				'你是布线项目的推进者，负责评审执行者的成果并决定下一步。',
+			/* ---- 方案核实：联网查证，不推进执行 ---- */
+			const REVIEW_PROMPT = [
+				'你是硬件方案审核者。用户要做一块板子，你负责联网核实这个方案站不站得住。',
 				'',
-				'只输出一个 JSON 对象，不要任何其他文字，不要 markdown 代码块：',
-				'{"done":false,"next":"下一步的具体需求，一句话"}',
-				'或',
-				'{"done":true,"reason":"为什么可以收工"}',
+				'工作方式：每轮只查一件事，必须真的联网搜，不许凭记忆回答。',
+				'每轮按顺序往下查：',
+				'1. 关键器件是否真实存在，立创商城有没有货，封装是什么',
+				'2. 电气参数是否满足场景（电压范围、电流、接口电平、温度）',
+				'3. 器件单价与整板成本是否在预算内',
+				'4. 封装与焊接方式是否兼容（手焊不能选 0201、QFN 密脚、BGA）',
+				'5. 有没有更常见、更容易买到、更便宜的替代型号',
 				'',
-				'判断标准：',
-				'- 如果板上还缺关键环节（没建工程、没放主要器件、器件没连网络），就继续，next 里写清下一件事',
-				'- 如果执行者连续失败同一件事，判定 done 并说明卡在哪，不要重复提同样的要求',
-				'- 不要提出 EDA 接口做不到的事（比如自动布线，目前没有这个能力）',
-				'- 不要要求一次做太多，下一轮只推进一件事',
+				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
+				'{"reply":"这一轮查了什么，结论是什么","found":"核实到的具体事实，尽量带型号和立创编号","issue":"发现的问题，没有就写 无","fix":"建议怎么改，没有就写 无","done":false}',
+				'',
+				'全部查完且方案确认可行时，把 done 设成 true。',
+				'查不到就承认查不到，绝不编造编号和价格。',
 			].join('\n');
-
-			async function askCritic(goal, summary, round) {
-				const messages = [
-					{ role: 'system', content: CRITIC_PROMPT },
-					{
-						role: 'user',
-						content: `原始目标：${goal}\n\n这是第 ${round} 轮。执行者刚完成：\n${summary}`,
-					},
-				];
-				const raw = await callModel(messages);
-				const parsed = parseModelJson(raw);
-				if (!parsed) throw new Error('评审没有按格式返回');
-				return parsed;
-			}
 
 			let looping = false;
 
-			async function runLoop(initialGoal, maxRounds) {
+			function gatherRequirement() {
+				const conv = ensureConversation();
+				const parts = [];
+				for (const msg of conv.messages) {
+					if (msg.kind === 'user' || msg.kind === 'bot') parts.push(msg.text);
+				}
+				return parts.slice(-12).join('\n');
+			}
+
+			async function runReview(maxRounds) {
 				if (looping) {
-					addMsg('迭代已在运行', 'sys');
+					addMsg('核实已经在跑了', 'sys');
 					return;
 				}
 				if (!config.apiKey) {
@@ -1400,44 +1415,73 @@
 					return;
 				}
 
+				const requirement = gatherRequirement().trim();
+				if (!requirement) {
+					addMsg('先把要做什么说清楚，再点核实', 'sys');
+					return;
+				}
+
 				looping = true;
 				$('loopBtn').textContent = '■ 停止';
-				let goal = initialGoal;
+				const findings = [];
 
 				try {
 					for (let round = 1; round <= maxRounds; round += 1) {
 						if (!looping) break;
-						addMsg(`—— 第 ${round} / ${maxRounds} 轮 ——`, 'sys');
-						const summary = await runAgent(goal);
-						if (!looping) {
-							addMsg('已手动停止', 'sys');
-							break;
-						}
+						addMsg(`—— 核实第 ${round} / ${maxRounds} 轮 ——`, 'sys');
+						setStatus(`第 ${round} 轮：联网核实中…`);
 
-						setStatus(`第 ${round} 轮：评审中…`);
-						let verdict;
+						const messages = [
+							{ role: 'system', content: REVIEW_PROMPT },
+							{
+								role: 'user',
+								content: `方案背景：\n${requirement}\n\n前面几轮已查到的：\n${
+									findings.length ? findings.join('\n') : '（还没有）'
+								}\n\n这是第 ${round} 轮，只查一件事。`,
+							},
+						];
+
+						let raw;
 						try {
-							verdict = await askCritic(goal, summary, round);
+							raw = await callModel(messages, {
+								tools: [{ type: 'deepseek_web_search' }],
+								thinking: true,
+								temperature: 0.2,
+							});
 						} catch (error) {
-							addMsg(`评审失败：${error.message}，迭代中止`, 'sys err');
+							addMsg(`核实失败：${error.message}`, 'sys err');
 							break;
 						}
 
-						if (verdict.done) {
-							addMsg(`迭代收工：${verdict.reason || '目标已完成'}`, 'sys');
+						const parsed = parseModelJson(raw);
+						if (!parsed) {
+							addMsg(String(raw).slice(0, 600), 'bot');
+							addMsg('（这条没按格式返回，本轮未记录结论）', 'sys');
 							break;
 						}
-						const nextGoal = String(verdict.next || '').trim();
-						if (!nextGoal) {
-							addMsg('评审没给出下一步，迭代中止', 'sys');
+
+						if (parsed.reply) addMsg(String(parsed.reply), 'bot');
+
+						const line = [
+							parsed.found ? `查到：${parsed.found}` : '',
+							parsed.issue && parsed.issue !== '无' ? `问题：${parsed.issue}` : '',
+							parsed.fix && parsed.fix !== '无' ? `建议：${parsed.fix}` : '',
+						]
+							.filter(Boolean)
+							.join('　');
+						if (line) {
+							addMsg(line, 'sys');
+							findings.push(`第 ${round} 轮：${line}`);
+						}
+
+						if (parsed.done) {
+							addMsg('核实完成，方案可以往下走', 'sys');
 							break;
 						}
-						addMsg(`下一轮需求：${nextGoal}`, 'sys');
-						goal = nextGoal;
 					}
 				} finally {
 					looping = false;
-					$('loopBtn').textContent = '↻ 迭代';
+					$('loopBtn').textContent = '↻ 核实';
 					setStatus('');
 				}
 			}
@@ -1478,6 +1522,8 @@
 				$('baseUrl').value = config.baseUrl;
 				$('strength').value = config.strength;
 				$('strengthValue').textContent = config.strength;
+				$('reviewRounds').value = config.reviewRounds;
+				$('reviewRoundsValue').textContent = config.reviewRounds;
 				for (const radio of document.querySelectorAll('input[name="libMode"]')) {
 					radio.checked = radio.value === config.libMode;
 				}
@@ -1586,6 +1632,9 @@
 			$('strength').addEventListener('input', () => {
 				$('strengthValue').textContent = $('strength').value;
 			});
+			$('reviewRounds').addEventListener('input', () => {
+				$('reviewRoundsValue').textContent = $('reviewRounds').value;
+			});
 
 			$('saveSettings').addEventListener('click', () => {
 				config.provider = $('provider').value;
@@ -1595,6 +1644,7 @@
 				config.thinking = $('thinking').checked;
 				config.baseUrl = $('baseUrl').value.trim();
 				config.strength = Number($('strength').value);
+				config.reviewRounds = Number($('reviewRounds').value);
 				const picked = document.querySelector('input[name="libMode"]:checked');
 				config.libMode = picked ? picked.value : 'official';
 				saveConfig();
@@ -1613,25 +1663,17 @@
 				if (looping) {
 					looping = false;
 					currentAbort?.abort();
-					addMsg('已请求停止，正在中断当前请求', 'sys');
+					addMsg('已停止核实', 'sys');
 					return;
 				}
+				// 输入框里有话就当成需求补进去，没有就用已有对话里的需求
 				const text = $('input').value.trim();
-				if (!text) {
-					addMsg('先在输入框写一句初始目标，再点迭代', 'sys');
-					return;
+				if (text) {
+					addMsg(text, 'user', true);
+					$('input').value = '';
+					$('input').style.height = 'auto';
 				}
-				const conv = ensureConversation();
-				const hasUserMsg = conv.messages.some((m) => m.kind === 'user');
-				if (!hasUserMsg && !conv.projectUuid) {
-					conv.title = autoTitle(text);
-					$('convTitle').textContent = conv.title;
-					saveState();
-				}
-				addMsg(text, 'user', true);
-				$('input').value = '';
-				$('input').style.height = 'auto';
-				void runLoop(text, 10);
+				void runReview(config.reviewRounds || 3);
 			});
 			$('input').addEventListener('keydown', (event) => {
 				if (event.key === 'Enter' && !event.shiftKey) {
@@ -1686,7 +1728,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.18.0" });
+			post('ready', { version: "0.19.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
