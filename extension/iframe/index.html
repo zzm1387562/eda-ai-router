@@ -728,6 +728,7 @@
 		<div id="ctxMenu">
 			<div data-act="open">打开工程</div>
 			<div data-act="setting">工程设置</div>
+			<div data-act="mine">这是我自己的工程</div>
 			<div data-act="delete">从列表移除</div>
 		</div>
 
@@ -1082,20 +1083,35 @@
 				$('convTitle').textContent = conv.title;
 			}
 
-			function bindConversationToProject(uuid, name) {
+			/**
+			 * 把对话绑到某个工程上。source 说明这个工程的来历：
+			 *   'ai'   —— 插件自己建的，可以放手改
+			 *   'user' —— 你手动建的，插件只该看，动之前必须你同意
+			 * 旧数据没有 source 字段，那时候只有 AI 建的才会被记下来，所以按 'ai' 认。
+			 */
+			function bindConversationToProject(uuid, name, source) {
 				const conv = ensureConversation();
 				conv.projectUuid = uuid;
 				conv.title = name;
 				const old = state.projects[uuid] || {};
+				// 已经记过来源就沿用，别被后来的调用改写
+				const inherited = old.source || (old.name ? 'ai' : source || 'user');
 				state.projects[uuid] = {
 					name,
+					source: inherited,
 					agents: old.agents ?? 3,
 					strength: old.strength ?? config.strength,
 					convId: conv.id,
-					createdAt: Date.now(),
+					createdAt: old.createdAt || Date.now(),
 				};
 				saveState();
 				$('convTitle').textContent = name;
+			}
+
+			function projectSource(uuid) {
+				const meta = state.projects[uuid];
+				if (!meta) return 'unknown';
+				return meta.source || 'ai';
 			}
 
 			/* ---- 状态条 ---- */
@@ -1189,7 +1205,10 @@
 					for (const team of teams) {
 						const uuids = (await eda.dmt_Project.getAllProjectsUuid(team.uuid)) || [];
 						for (const uuid of uuids) {
-							if (!state.projects[uuid]) continue;
+							const meta = state.projects[uuid];
+							if (!meta) continue;
+							// 你自己建的工程不该出现在这个列表里
+							if ((meta.source || 'ai') === 'user') continue;
 							const info = await eda.dmt_Project.getProjectInfo(uuid);
 							if (!info) continue;
 							found.push({ uuid, name: info.friendlyName || state.projects[uuid].name || uuid });
@@ -1340,7 +1359,24 @@
 				if (act === 'open') void openProject(target.uuid, target.name);
 				if (act === 'setting') openProjectSettings(target.uuid, target.name);
 				if (act === 'delete') removeProject(target.uuid, target.name);
+				if (act === 'mine') markAsMine(target.uuid, target.name);
 			});
+
+			// 旧版本没有来源标记，可能把你手建的工程错记成插件的。
+			// 这里留一个入口，你点一下它就退回"别人的"，同时从列表消失。
+			function markAsMine(uuid, name) {
+				if (!state.projects[uuid]) {
+					state.projects[uuid] = { name, source: 'user', createdAt: Date.now() };
+				} else {
+					state.projects[uuid].source = 'user';
+				}
+				// 如果这段对话正绑着它，也解绑，免得它接着往里画
+				const conv = currentConv();
+				if (conv && conv.projectUuid === uuid) conv.projectUuid = null;
+				saveState();
+				addMsg(`已标记「${name}」为你自己的工程，插件不会再动它`, 'sys');
+				renderDrawer();
+			}
 
 			async function openProject(uuid, name) {
 				addMsg(`正在打开工程：${name}`, 'sys');
@@ -1821,6 +1857,13 @@
 							uuid: project.uuid,
 							name: project.friendlyName || project.name || '未命名',
 						};
+						// 名字以 EDA 里的为准。你在 EDA 里改了工程名，本地记录跟着改，
+						// 免得两边叫法不一样，看起来像两个工程。
+						const meta = state.projects[project.uuid];
+						if (meta && project.friendlyName && meta.name !== project.friendlyName) {
+							meta.name = project.friendlyName;
+							saveState();
+						}
 						const data = Array.isArray(project.data) ? project.data : [];
 						for (const item of data) {
 							if (item && item.itemType === 'Board') env.boards += 1;
@@ -1843,14 +1886,19 @@
 					/* 同理 */
 				}
 
-				// 以前建过的工程，按创建时间倒序，最近做的排最前。
-				// 重启 EDA 后如果没恢复工程，用户说"接着做"，就靠这个找回。
+				// 只列插件自己建的工程。你手动建的不进这个清单，
+				// 否则模型会把你自己的板子当成它的活，接着往下画。
 				const records = Object.entries(state.projects || {})
-					.filter(([, meta]) => meta && meta.name)
+					.filter(([, meta]) => meta && meta.name && (meta.source || 'ai') !== 'user')
 					.sort((a, b) => Number(b[1].createdAt || 0) - Number(a[1].createdAt || 0));
 				for (const [uuid, meta] of records.slice(0, 8)) {
 					env.aiProjects.push({ uuid, name: meta.name, createdAt: Number(meta.createdAt || 0) });
 				}
+
+				// 当前打开的是你自己建的工程时，插件只能看，动手前要你点头
+				env.foreignProject = Boolean(
+					env.currentProject && projectSource(env.currentProject.uuid) === 'user',
+				);
 
 				return env;
 			}
@@ -1861,6 +1909,11 @@
 				if (env.currentProject) {
 					lines.push(`当前打开的工程：${env.currentProject.name}（${env.currentProject.uuid}）`);
 					lines.push(`  里面有 ${env.boards} 块板、${env.pages} 张原理图页`);
+					if (env.foreignProject) {
+						lines.push('  这个工程是用户自己建的，不属于插件的产物。');
+						lines.push('  只许看，不许删、不许改、不许往里加东西，除非用户明确让你在这个工程里动手。');
+						lines.push('  更不许把它当成"我做过的工程"记下来。');
+					}
 				} else {
 					lines.push('当前没有打开任何工程。');
 				}
@@ -1878,7 +1931,7 @@
 				}
 
 				if (env.aiProjects.length) {
-					lines.push('你做过的工程（最近做的排最前，只用来认名字）：');
+					lines.push('插件自己建的工程（最近做的排最前）：');
 					for (const item of env.aiProjects) lines.push(`  ${item.name}（${item.uuid}）`);
 				}
 
@@ -2576,6 +2629,31 @@
 							const rawArgs = action.args ?? action.params ?? action.arguments;
 							const args = Array.isArray(rawArgs) ? rawArgs : [];
 
+							// 用户自己建的工程，插件只能看。
+							// 之前没有这条，它把你手画的板子当成自己的活，接着往下改。
+							if (lastEnv && lastEnv.foreignProject) {
+								const WRITE_ACTIONS = [
+									'__place',
+									'__placeAll',
+									'__move',
+									'__delete',
+									'__clean',
+									'__deletePage',
+									'__newPage',
+								];
+								const allowed = /改这个|帮我改|在这个工程里|可以改|动手|往里加|补几个|加几个|修改/.test(
+									String(userText || ''),
+								);
+								if (WRITE_ACTIONS.includes(method) && !allowed) {
+									const blocked =
+										'当前打开的是用户自己建的工程，不属于插件的产物。只能看不能改，除非用户明确让你动手。';
+									results.push({ method, ok: false, error: blocked });
+									summary += `【拒绝写入】${blocked}\n`;
+									addMsg('这是你自己的工程，我没有动手。要改请明确说一句', 'sys err');
+									continue;
+								}
+							}
+
 							// 删除类动作一律先过这道闸。删除不可逆，
 							// 「补充旧板还是新建」必须由用户点过，代码才放行。
 							const DELETE_ACTIONS = ['__delete', '__deletePage', '__clean'];
@@ -3249,7 +3327,7 @@
 								summary += `执行 ${method} 成功\n`;
 								if (method === 'dmt_Project.createProject' && value) {
 									const newUuid = String(value);
-									bindConversationToProject(newUuid, String(args[0] || '新工程'));
+									bindConversationToProject(newUuid, String(args[0] || '新工程'), 'ai');
 									summary += `创建了工程 ${args[0]}，uuid=${newUuid}\n`;
 									// 建完直接打开，不让模型再多花一轮。它经常忘了这步。
 									try {
@@ -3924,7 +4002,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.48.0" });
+			post('ready', { version: "0.49.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
