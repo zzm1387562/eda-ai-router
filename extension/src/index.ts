@@ -24,7 +24,7 @@ export function openAssistant(): void {
 
 async function openPanel(): Promise<void> {
 	try {
-		const opened = await eda.sys_IFrame.openIFrame('/iframe/index.html', 380, 620, PANEL_ID, {
+		const opened = await eda.sys_IFrame.openIFrame('/iframe/index.html', 480, 700, PANEL_ID, {
 			title: 'AI 布线助手',
 			minimizeButton: true,
 			minimizeStyle: 'constricted',
@@ -96,6 +96,13 @@ function onPanelMessage(event: MessageEvent): void {
 		case 'rpc': {
 			const req = message.payload as { id?: string; method?: string; args?: unknown[] };
 			void handleRpc(req);
+			break;
+		}
+		case 'chat': {
+			const entry = message.payload as { text?: string; config?: { strength?: number; model?: string } };
+			pushLog(
+				`收到需求：${(entry.text ?? '').slice(0, 60)}（强度 ${entry.config?.strength ?? '-'}）`,
+			);
 			break;
 		}
 		default:
