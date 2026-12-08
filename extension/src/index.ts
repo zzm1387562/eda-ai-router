@@ -91,8 +91,37 @@ function onPanelMessage(event: MessageEvent): void {
 			pushLog('布线请求已收到，调度层还没接');
 			break;
 		}
+		// 面板通过这条把任意 eda 调用转进来，主线程执行后回传。
+		// 面板里那段 Proxy 代理就是靠它，写法跟主线程一致。
+		case 'rpc': {
+			const req = message.payload as { id?: string; method?: string; args?: unknown[] };
+			void handleRpc(req);
+			break;
+		}
 		default:
 			break;
+	}
+}
+
+async function handleRpc(req: { id?: string; method?: string; args?: unknown[] }): Promise<void> {
+	const id = String(req.id ?? '');
+	if (!id) {
+		return;
+	}
+	const started = Date.now();
+	try {
+		const data = await invokePath(String(req.method ?? ''), req.args ?? []);
+		broadcast({
+			source: 'eda-ai-router-host',
+			type: 'rpc-result',
+			payload: { id, ok: true, data: serialize(data), ms: Date.now() - started },
+		});
+	} catch (error) {
+		broadcast({
+			source: 'eda-ai-router-host',
+			type: 'rpc-result',
+			payload: { id, ok: false, data: String(error), ms: Date.now() - started },
+		});
 	}
 }
 
