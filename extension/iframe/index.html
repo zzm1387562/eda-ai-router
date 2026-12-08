@@ -1381,8 +1381,11 @@
 				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
 				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
 				'__place -> [{"keyword":"搜索词","ref":"U1","x":400,"y":300}]  放一个器件并打上位号。',
-				'  这是放器件的唯一正确方式，不要直接用 sch_PrimitiveComponent.create——那样器件没有位号，全是 U?。',
-				'  一次只放一个。放完再决定下一个放什么。',
+				'__placeAll -> [{"items":[{"keyword":"搜索词","ref":"U1","x":400,"y":300}, ...]}]',
+				'  一次给全表，代码会并发搜索、按顺序逐个落笔并打位号。',
+				'  【优先用这个】十个器件走这一条，只花一轮思考时间；一个一个调要多花十轮，慢十倍。',
+				'  只有"放一个看看再决定下一个"的场合才用 __place。',
+				'  两个动作都会自动打位号，不要直接用 sch_PrimitiveComponent.create——那条路出来全是 U?。',
 				'',
 				'【你的总局职责】',
 				'动手前先 __observe 看现状，不要在不知道画到哪的情况下瞎调接口。',
@@ -1779,8 +1782,94 @@
 							// 只认一个的话它会静默传空数组，动作看起来执行了其实没参数
 							const rawArgs = action.args ?? action.params ?? action.arguments;
 							const args = Array.isArray(rawArgs) ? rawArgs : [];
+							// 批量放置：一次给出全部器件表，代码内部并发搜索、挨个落笔。
+							// 关键收益是省掉 N 轮模型调用 —— 每轮思考三五秒，
+							// 十个器件就是一分钟纯等待，动作本身反而没占多少。
+							if (method === '__placeAll') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const items = Array.isArray(spec.items) ? spec.items : [];
+								if (items.length === 0) {
+									results.push({ method, ok: false, error: '器件表是空的' });
+									continue;
+								}
+
+								try {
+									const ready = await ensureSchematicOpen();
+									if (!ready) throw new Error('原理图页没打开');
+
+									// 一、并发搜索，总耗时取决于最慢的那个，不是累加
+									setStatus(`正在并行搜索 ${items.length} 个器件…`);
+									const searched = await Promise.all(
+										items.map(async (item, index) => {
+											try {
+												const found = await rpc('eda.lib_Device.search', [String(item.keyword || '')]);
+												const list = Array.isArray(found) ? found : [];
+												return { index, item, device: list[0] || null, error: list[0] ? '' : '搜不到' };
+											} catch (error) {
+												return { index, item, device: null, error: error.message };
+											}
+										}),
+									);
+
+									// 二、按原顺序逐个落笔。EDA 的画布写入不适合并发，会打架。
+									const placed = [];
+									const failed = [];
+									for (let i = 0; i < searched.length; i += 1) {
+										const entry = searched[i];
+										const ref = String(entry.item.ref || '');
+										if (!entry.device) {
+											failed.push(`${ref || entry.item.keyword}：${entry.error}`);
+											continue;
+										}
+
+										setStatus(`正在放 ${ref || entry.device.name}（${i + 1}/${searched.length}）…`);
+										try {
+											const prim = await rpc('eda.sch_PrimitiveComponent.create', [
+												{ libraryUuid: entry.device.libraryUuid, uuid: entry.device.uuid },
+												Number(entry.item.x ?? 0),
+												Number(entry.item.y ?? 0),
+												'',
+												0,
+												false,
+												true,
+												true,
+											]);
+											if (!prim || !prim.primitiveId) throw new Error('没有返回 primitiveId');
+
+											if (ref) {
+												await setDesignator([prim.primitiveId], [ref]);
+											}
+											placed.push(
+												`${ref || '未命名'} ${entry.device.name} @(${entry.item.x},${entry.item.y}) id=${prim.primitiveId}`,
+											);
+											// 短停顿，让用户看得见逐个落下，又不至于拖慢
+											await wait(120);
+										} catch (error) {
+											failed.push(`${ref || entry.device.name}：${error.message}`);
+										}
+									}
+
+									results.push({
+										method,
+										ok: failed.length === 0,
+										result: `放下 ${placed.length} 个${failed.length ? `，失败 ${failed.length} 个` : ''}｜${placed.join('；')}`,
+										failed,
+									});
+									summary += `批量放置完成：成功 ${placed.length}，失败 ${failed.length}\n`;
+									if (placed.length > 0) {
+										addMsg(`已放下 ${placed.length} 个器件：${placed.join('，')}`, 'sys');
+									}
+									for (const line of failed) {
+										addMsg(`放置失败 ${line}`, 'sys err');
+									}
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `批量放置失败：${error.message}\n`;
+								}
+								continue;
+							}
+
 							// 放一个器件：搜索、放置、打位号、喘口气，一次只做一个。
-							// 一次甩一堆出来用户看不清顺序，位号也容易乱。
 							if (method === '__place') {
 								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
 								const keyword = String(spec.keyword || '');
@@ -1822,7 +1911,7 @@
 									}
 
 									// 停一下，让用户看得见它落下来
-									await wait(300);
+									await wait(120);
 
 									const line = `${label || '未命名'} ${dev.name} @(${px},${py}) id=${prim.primitiveId}`;
 									results.push({ method, ok: true, result: line });
@@ -2488,7 +2577,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.31.0" });
+			post('ready', { version: "0.32.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
