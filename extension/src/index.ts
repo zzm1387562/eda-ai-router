@@ -242,6 +242,28 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return parts.join('');
 }
 
+/**
+ * 限并发地跑一组异步任务。
+ * EDA 主线程经不住太多并发，压太狠反而更慢，所以给个上限。
+ */
+async function mapLimit<T, R>(
+	items: T[],
+	limit: number,
+	fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+	const out = new Array<R>(items.length);
+	let cursor = 0;
+	const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+		while (cursor < items.length) {
+			const index = cursor;
+			cursor += 1;
+			out[index] = await fn(items[index], index);
+		}
+	});
+	await Promise.all(workers);
+	return out;
+}
+
 function flattenPoints(flat: number[]): number[][] {
 	const out: number[][] = [];
 	for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
@@ -259,13 +281,17 @@ async function buildScene(): Promise<Record<string, unknown>> {
 		return { ok: false, reason: '当前不是原理图页，先切到原理图再打开工作台', document: doc ?? null };
 	}
 
-	const ids = await eda.sch_PrimitiveComponent.getAllPrimitiveId();
-	const parts: Array<Record<string, unknown>> = [];
-	for (const id of Array.isArray(ids) ? ids : []) {
+	const ids = (await eda.sch_PrimitiveComponent.getAllPrimitiveId()) as unknown as string[];
+	const idList = Array.isArray(ids) ? ids : [];
+
+	// 原来是 for 循环里逐个 await，10 个器件就是 20 次串行往返，
+	// 光等接口就一两秒。改成限并发批量取，通常能快三到五倍。
+	// 并发度压在 6，太多会把 EDA 主线程压住，反而更慢。
+	const details = await mapLimit(idList, 6, async (id) => {
 		try {
 			const got = await eda.sch_PrimitiveComponent.get([id]);
 			const item = (Array.isArray(got) ? got[0] : got) as unknown as Record<string, unknown> | undefined;
-			if (!item || item.componentType !== 'part') continue;
+			if (!item || item.componentType !== 'part') return null;
 			const rawPins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id);
 			const pins = (Array.isArray(rawPins) ? rawPins : []).map((pin) => {
 				const p = pin as unknown as Record<string, unknown>;
@@ -276,7 +302,7 @@ async function buildScene(): Promise<Record<string, unknown>> {
 					y: Number(p.y ?? 0),
 				};
 			});
-			parts.push({
+			return {
 				id: String(id),
 				ref: String(item.designator ?? ''),
 				name: String(item.name ?? ''),
@@ -285,27 +311,29 @@ async function buildScene(): Promise<Record<string, unknown>> {
 				y: Number(item.y ?? 0),
 				rotation: Number(item.rotation ?? 0),
 				pins,
-			});
+			} as Record<string, unknown>;
 		} catch {
-			/* 单个器件读失败不该拖垮整张图 */
+			return null;
 		}
-	}
+	});
+	const parts = details.filter((item): item is Record<string, unknown> => item !== null);
 
-	const wireIds = await eda.sch_PrimitiveWire.getAllPrimitiveId();
-	const wires: Array<Record<string, unknown>> = [];
-	for (const id of Array.isArray(wireIds) ? wireIds : []) {
+	const wireIds = (await eda.sch_PrimitiveWire.getAllPrimitiveId()) as unknown as string[];
+	const wireList = Array.isArray(wireIds) ? wireIds : [];
+	const wireDetails = await mapLimit(wireList, 6, async (id) => {
 		try {
 			const got = await eda.sch_PrimitiveWire.get([id]);
 			const item = (Array.isArray(got) ? got[0] : got) as unknown as Record<string, unknown> | undefined;
-			if (!item) continue;
+			if (!item) return null;
 			const raw = item.line ?? item.points ?? [];
 			const points =
 				Array.isArray(raw) && Array.isArray(raw[0]) ? (raw as number[][]) : flattenPoints(raw as number[]);
-			wires.push({ id: String(id), net: String(item.net ?? ''), points });
+			return { id: String(id), net: String(item.net ?? ''), points } as Record<string, unknown>;
 		} catch {
-			/* 同理 */
+			return null;
 		}
-	}
+	});
+	const wires = wireDetails.filter((item): item is Record<string, unknown> => item !== null);
 
 	return {
 		ok: true,

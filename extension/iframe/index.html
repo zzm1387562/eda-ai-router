@@ -1499,18 +1499,19 @@
 				'__delegate -> ["wire","任务描述"]  把一块具体的活交给分工 AI，role 可选 board / component / wire。',
 				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
 				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
-				'__place -> [{"keyword":"搜索词","ref":"U1","x":400,"y":300}]  放一个器件并打上位号。',
-				'__placeAll -> [{"items":[{"keyword":"搜索词","ref":"U1","x":400,"y":300}, ...]}]',
-				'  一次给全表，代码会并发搜索、按顺序逐个落笔并打位号。',
-				'  【优先用这个】十个器件走这一条，只花一轮思考时间；一个一个调要多花十轮，慢十倍。',
-				'  【不要自己算坐标】items 里只写 keyword 和 ref，省略 x/y，代码会按位号自动排版：',
-				'  U 放中间、C 排左侧一列、R 排右侧一列、Y 放下方、J/P 放左边缘、D/L 放右边缘。',
-				'  你自己填的坐标几乎一定歪，因为你不掌握网格和器件尺寸。只有用户明确要求某颗器件去某个位置时才写 x/y。',
-				'  只有"放一个看看再决定下一个"的场合才用 __place。',
+				'__placeAll -> [{"items":[{"keyword":"搜索词","ref":"U1"}, ...]}]',
+				'  【常规路径，优先用这个】一次给完整张表。这些器件不会立刻落到画布上，',
+				'  而是写进放置计划，用户在虚拟工作台看清位置、点执行之后才真正放置。',
+				'  所以你一轮给完就停，不要放一个看一个，也不要追问"是否已放置"。',
+				'  【不要自己算坐标】只写 keyword 和 ref，省略 x/y，工作台按位号自动排版：',
+				'  U 中间、C 左列、R 右列、Y 下方、J/P 左缘、D/L 右缘。',
+				'  只有用户明确要求某颗器件去某位置时才写 x/y。',
 				'  keyword 用型号或规格词（如 "STM32F103C8T6"、"100nF 0603"、"AMS1117-3.3"），',
-				'  也可以直接给立创编号（如 "C8734"）——按编号精确取件，不经过模糊搜索，最可靠。',
-				'  不要用"滤波电容""主控芯片"这种中文描述——那样搜出来的多是命名混乱的库器件，画布上会显示成乱码。',
-				'  两个动作都会自动打位号，不要直接用 sch_PrimitiveComponent.create——那条路出来全是 U?。',
+				'  也可以直接给立创编号（如 "C8734"），按编号精确取件最可靠。',
+				'  不要用"滤波电容""主控芯片"这种中文描述，搜出来多是命名混乱的库器件，会显示成乱码。',
+				'__place -> [{"keyword":"搜索词","ref":"U1"}]  只放一个，直接落到画布，不经过计划。',
+				'  只有"放一个看效果"才用，常规别用，慢十倍。',
+				'  这两条都会自动打位号，不要直接用 sch_PrimitiveComponent.create，那条路出来全是 U?。',
 				'__move -> [{"items":[{"ref":"C1","x":300,"y":200}]}]  按位号挪位置，一次可以挪多个。',
 				'__delete -> [{"refs":["C1","C2"]}]  按位号删除器件。删完相关走线会一起没。',
 				'  用户说"往中间放""挪一下""删掉那个电容"，就用这两个，不要说自己做不到。',
@@ -1565,6 +1566,9 @@
 				'放器件顺序：先放主控芯片（U1），再放它的外围（去耦电容、晶振、复位电阻），最后接口件。',
 				'每个器件都要有唯一位号：U1/U2、C1/C2、R1/R2 分别编号，不许重复，不许留空。',
 				'收尾时给一句话总结：放了几个器件、连了几条线、还有什么没做。',
+				'注意：__placeAll 只写计划，画布上当时是看不到器件的，这是正常现象。',
+				'不要因为"没看到器件出现"就再调一次，也不要自己改成 __place 一个个放。',
+				'计划交给用户在工作台确认，你的活到这一步就结束。',
 				'',
 				'【reply 怎么写】说清当前这一步就够。不要复述历史，不要罗列检查项，',
 				'不要写「两点提醒请留意」这类套话，不要重复上一轮说过的话。',
@@ -1763,9 +1767,15 @@
 
 				setStatus(`正在切到原理图页 ${target.name}…`);
 				await rpc('eda.dmt_EditorControl.openDocument', [target.uuid]);
-				await wait(1000);
 
-				const opened = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
+				// 原来固定等 1 秒，白等了绝大部分时间。
+				// 改成轮询：通常 150-300ms 就绪，最慢等 1.8 秒。
+				let opened = null;
+				for (let i = 0; i < 12; i += 1) {
+					await wait(150);
+					opened = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
+					if (opened && typeof opened === 'object' && opened.documentType === 1) break;
+				}
 				if (opened && typeof opened === 'object' && opened.documentType === 1) {
 					addMsg(`已切到原理图页 ${target.name}`, 'sys');
 					return opened;
@@ -1998,6 +2008,37 @@
 					// 读不回来不算失败，放都放了，别误删
 					return null;
 				}
+			}
+
+			// 放置计划存在本地，虚拟工作台读同一份。
+			// 助手写，用户确认，工作台执行，职责分开。
+			const PLAN_KEY = 'eda-ai-router.plan.v1';
+
+			function readPlanItems() {
+				try {
+					const raw = localStorage.getItem(PLAN_KEY);
+					if (!raw) return [];
+					const parsed = JSON.parse(raw);
+					return Array.isArray(parsed && parsed.items) ? parsed.items : [];
+				} catch {
+					return [];
+				}
+			}
+
+			function writePlan(items) {
+				try {
+					localStorage.setItem(PLAN_KEY, JSON.stringify({ createdAt: Date.now(), items }));
+				} catch {
+					/* 存不下就放弃，不影响对话 */
+				}
+			}
+
+			// 同名位号覆盖，不同位号追加。分两批给器件时不会丢前一批。
+			function mergePlan(previous, next) {
+				const map = new Map();
+				for (const item of previous) map.set(item.ref || item.keyword, item);
+				for (const item of next) map.set(item.ref || item.keyword, item);
+				return Array.from(map.values());
 			}
 
 			// 没有真实符号图形，用引脚包围盒估一个框。示意用，判断分布足够。
@@ -2659,7 +2700,39 @@
 							// 批量放置：一次给出全部器件表，代码内部并发搜索、挨个落笔。
 							// 关键收益是省掉 N 轮模型调用 —— 每轮思考三五秒，
 							// 十个器件就是一分钟纯等待，动作本身反而没占多少。
+							// 批量放置改成「先出计划」：不碰画布，只把器件表写进本地，
+							// 由虚拟工作台确认后执行。
+							// 这样模型不用「放一个看一个」，一轮就能给完整张表。
 							if (method === '__placeAll') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const rawItems = Array.isArray(spec.items) ? spec.items : [];
+								const clean = rawItems
+									.filter((item) => item && String(item.keyword || '').trim())
+									.map((item) => ({
+										keyword: String(item.keyword || '').trim(),
+										ref: String(item.ref || ''),
+										x: Number.isFinite(Number(item.x)) ? Number(item.x) : null,
+										y: Number.isFinite(Number(item.y)) ? Number(item.y) : null,
+									}));
+								if (clean.length === 0) {
+									results.push({ method, ok: false, error: '器件表是空的' });
+									continue;
+								}
+								const merged = mergePlan(readPlanItems(), clean);
+								writePlan(merged);
+								const names = clean.map((item) => item.ref || item.keyword).join('、');
+								results.push({
+									method,
+									ok: true,
+									result: `计划已写入，共 ${merged.length} 个器件。这些器件没有落到画布上，需要用户在虚拟工作台点「执行计划」才会真正放置。不要重复提交同一批。`,
+								});
+								summary += `放置计划已生成：${names}\n`;
+								addMsg(`已生成放置计划（${merged.length} 个器件），打开虚拟工作台确认后落笔`, 'sys');
+								continue;
+							}
+
+							// 直接放置的老路，只有显式 direct 才走。
+							if (method === '__placeAll' && args[0] && args[0].direct) {
 								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
 								const rawItems = Array.isArray(spec.items) ? spec.items : [];
 								if (rawItems.length === 0) {
@@ -2729,7 +2802,7 @@
 												`${ref || '未命名'} ${entry.device.name} @(${entry.item.x},${entry.item.y}) id=${prim.primitiveId}`,
 											);
 											// 短停顿，让用户看得见逐个落下，又不至于拖慢
-											await wait(120);
+											await wait(40);
 										} catch (error) {
 											failed.push(`${ref || entry.device.name}：${error.message}`);
 										}
@@ -2778,7 +2851,7 @@
 										throw new Error(`找不到这些器件：${missing.join('、')}`);
 									}
 									await componentOp('move', { moves });
-									await wait(120);
+									await wait(40);
 									const line = moves
 										.map((m) => {
 											const hit = found.find((f) => f.id === m.id);
@@ -2813,7 +2886,7 @@
 										throw new Error(`找不到这些位号：${missing.join('、')}`);
 									}
 									await componentOp('delete-component', { ids: found.map((f) => f.id) });
-									await wait(120);
+									await wait(40);
 									const names = found.map((f) => f.ref).join('、');
 									results.push({ method, ok: true, result: `删除 ${names}` });
 									summary += `删除了 ${names}\n`;
@@ -2876,7 +2949,7 @@
 									}
 
 									// 停一下，让用户看得见它落下来
-									await wait(120);
+									await wait(40);
 
 									const line = `${label || '未命名'} ${dev.name} @(${px},${py}) id=${prim.primitiveId}`;
 									results.push({ method, ok: true, result: line });
@@ -3696,7 +3769,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.44.0" });
+			post('ready', { version: "0.45.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
