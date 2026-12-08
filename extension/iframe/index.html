@@ -888,6 +888,49 @@
 				});
 			}
 
+			// 模型算不准坐标，那就别让它算。
+			// 按位号前缀分区域，网格对齐，出来的版式至少是整齐的。
+			function autoLayout(items) {
+				const used = { center: 0, below: 0, left: 0, right: 0, edgeLeft: 0, edgeRight: 0, other: 0 };
+				const snap = (v) => Math.round(v / 10) * 10;
+
+				return items.map((item) => {
+					// 明确给了坐标就尊重它，只做对齐
+					if (Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.y))) {
+						return { ...item, x: snap(Number(item.x)), y: snap(Number(item.y)) };
+					}
+
+					const ref = String(item.ref || '').toUpperCase();
+					const head = ref.charAt(0);
+					let pos;
+
+					if (head === 'U' || head === 'I') {
+						pos = { x: 585, y: 400 + used.center * 160 };
+						used.center += 1;
+					} else if (head === 'Y' || head === 'X') {
+						pos = { x: 585, y: 620 + used.below * 90 };
+						used.below += 1;
+					} else if (head === 'C') {
+						pos = { x: 320, y: 220 + used.left * 70 };
+						used.left += 1;
+					} else if (head === 'R') {
+						pos = { x: 860, y: 220 + used.right * 70 };
+						used.right += 1;
+					} else if (head === 'J' || head === 'P') {
+						pos = { x: 130, y: 260 + used.edgeLeft * 110 };
+						used.edgeLeft += 1;
+					} else if (head === 'D' || head === 'L') {
+						pos = { x: 1030, y: 260 + used.edgeRight * 90 };
+						used.edgeRight += 1;
+					} else {
+						pos = { x: 860, y: 560 + used.other * 80 };
+						used.other += 1;
+					}
+
+					return { ...item, x: snap(pos.x), y: snap(pos.y) };
+				});
+			}
+
 			// 移动和删除同样不在 eda 命名空间里，走主线程专用通道
 			function componentOp(type, payload) {
 				return new Promise((resolve, reject) => {
@@ -1417,6 +1460,9 @@
 				'__placeAll -> [{"items":[{"keyword":"搜索词","ref":"U1","x":400,"y":300}, ...]}]',
 				'  一次给全表，代码会并发搜索、按顺序逐个落笔并打位号。',
 				'  【优先用这个】十个器件走这一条，只花一轮思考时间；一个一个调要多花十轮，慢十倍。',
+				'  【不要自己算坐标】items 里只写 keyword 和 ref，省略 x/y，代码会按位号自动排版：',
+				'  U 放中间、C 排左侧一列、R 排右侧一列、Y 放下方、J/P 放左边缘、D/L 放右边缘。',
+				'  你自己填的坐标几乎一定歪，因为你不掌握网格和器件尺寸。只有用户明确要求某颗器件去某个位置时才写 x/y。',
 				'  只有"放一个看看再决定下一个"的场合才用 __place。',
 				'  两个动作都会自动打位号，不要直接用 sch_PrimitiveComponent.create——那条路出来全是 U?。',
 				'__move -> [{"items":[{"ref":"C1","x":300,"y":200}]}]  按位号挪位置，一次可以挪多个。',
@@ -1823,11 +1869,13 @@
 							// 十个器件就是一分钟纯等待，动作本身反而没占多少。
 							if (method === '__placeAll') {
 								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
-								const items = Array.isArray(spec.items) ? spec.items : [];
-								if (items.length === 0) {
+								const rawItems = Array.isArray(spec.items) ? spec.items : [];
+								if (rawItems.length === 0) {
 									results.push({ method, ok: false, error: '器件表是空的' });
 									continue;
 								}
+								// 没给坐标的，交给布局器排，别让模型瞎猜
+								const items = autoLayout(rawItems);
 
 								try {
 									const ready = await ensureSchematicOpen();
@@ -2685,7 +2733,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.33.0" });
+			post('ready', { version: "0.34.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
