@@ -1247,7 +1247,11 @@
 				'阶段三 stage=build：用户明确说"可以""开始""就这样"之后，才创建工程、放器件。',
 				'',
 				'【输出格式】只输出一个 JSON 对象，不要任何其他文字，不要 markdown 代码块：',
-				'{"stage":"ask|quote|build","reply":"给用户看的话","form":{...},"actions":[...]}',
+				'{"stage":"ask|quote|build","reply":"给用户看的话","done":false,"form":{...},"actions":[...]}',
+				'',
+				'【done 的含义】整个工程真正做完（器件齐、该连的线连完、自查过没有明显问题）才设 true，并给一句交付总结。',
+				'没做完一律 false。build 阶段你会被连续调用，没做完就继续干，不要停下来问「要不要继续」。',
+				'只有需要用户提供信息（填表、确认报价）时才可以停在 build 之前。',
 				'',
 				'form 只在 stage=ask 时给，结构：',
 				'{"submitText":"确认需求","fields":[',
@@ -1515,6 +1519,10 @@
 			}
 
 			let busy = false;
+			let autonomous = false;
+			// 主 AI 当前处在哪个阶段、是否宣布完工。用来决定要不要继续下一轮。
+			let lastStage = 'ask';
+			let lastDone = false;
 
 			async function runAgent(userText) {
 				if (busy) {
@@ -1567,6 +1575,8 @@
 							addMsg(text.length > 140 ? `${text.slice(0, 140)}…` : text, 'bot');
 							summary += `${text}\n`;
 						}
+						if (parsed.stage) lastStage = String(parsed.stage);
+						if (parsed.done) lastDone = true;
 
 						if (parsed.form && parsed.stage !== 'build') {
 							renderForm(parsed.form, (answer) => {
@@ -1907,7 +1917,57 @@
 				}
 			}
 
+			/* ---- 自主运行：一直推进到交付，或用户喊停 ---- */
+			// 只在 build 阶段连续跑。收需求和报价这两个阶段必须等用户回答，
+			// 让模型自己在没有信息的情况下往下冲，只会编出一堆东西。
+			async function runAutonomous(initialText) {
+				if (autonomous) {
+					addMsg('已经在自主运行中', 'sys');
+					return;
+				}
+				autonomous = true;
+				$('send').textContent = '■ 停止';
+				$('send').classList.remove('primary');
+				let round = 0;
+				const MAX_ROUNDS = 60;
+
+				try {
+					while (autonomous && round < MAX_ROUNDS) {
+						round += 1;
+						lastDone = false;
+						if (round > 1) addMsg(`—— 继续第 ${round} 轮 ——`, 'sys');
+						const text =
+							round === 1
+								? initialText
+								: '继续推进，直到整个工程完成。不用问我，你自己判断下一步该做什么。';
+						await runAgent(text);
+						if (!autonomous) {
+							addMsg('已停止', 'sys');
+							break;
+						}
+						if (lastDone) {
+							addMsg('主 AI 宣布项目已交付，自主运行结束', 'sys');
+							break;
+						}
+						if (lastStage !== 'build') break;
+						await new Promise((resolve) => setTimeout(resolve, 600));
+					}
+					if (round >= MAX_ROUNDS) addMsg(`到达 ${MAX_ROUNDS} 轮上限，已自动停止`, 'sys');
+				} finally {
+					autonomous = false;
+					$('send').textContent = '发送';
+					$('send').classList.add('primary');
+				}
+			}
+
 			function sendMessage() {
+				// 运行中点发送 = 停止
+				if (autonomous) {
+					autonomous = false;
+					currentAbort?.abort();
+					addMsg('已停止', 'sys');
+					return;
+				}
 				const text = $('input').value.trim();
 				if (!text) return;
 				const conv = ensureConversation();
@@ -1921,7 +1981,7 @@
 				$('input').value = '';
 				$('input').style.height = 'auto';
 				post('chat', { text, config: { strength: config.strength, model: config.model } });
-				void runAgent(text);
+				void runAutonomous(text);
 			}
 
 			/* ---- 设置页 ---- */
@@ -2159,7 +2219,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.25.0" });
+			post('ready', { version: "0.26.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
