@@ -1275,6 +1275,14 @@
 				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
 				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
 				'',
+				'【你的总局职责】',
+				'动手前先 __observe 看现状，不要在不知道画到哪的情况下瞎调接口。',
+				'委派回来的结论必须复核：型号、编号、坐标对不对，对不上就打回重问，不要照抄。',
+				'分工 AI 报 ok:false 由你判断：信息不足就补参数再委派一次，能力不够就自己做。',
+				'同一个分工 AI 连续两次失败，代码会禁止你再委派，你必须亲自完成。',
+				'每做完一批动作，用 __observe 复查结果和计划是否一致，发现偏差先修再往下走。',
+				'你是唯一有权限改画布的人，所有落笔动作都由你发起。',
+				'',
 				'坐标单位：原理图 1 单位 = 0.01 英寸 = 0.254mm。A4 页面约 1170x825 单位，中心在 585,412。',
 				'多个器件按网格排布，间距至少 100 单位。',
 				'',
@@ -1465,17 +1473,45 @@
 
 			const ROLE_LABEL = { board: '板级', component: '元件', wire: '连线' };
 
+			// 每个分工 AI 连续失败几次。到 2 次就锁死，强制主 AI 自己上。
+			// 这个计数由代码维护，不靠模型自觉。
+			const subAgentFails = new Map();
+
+			const SUB_AGENT_PROMPT = [
+				'你是{label}专员，只负责这一块，不越界。',
+				'需要事实依据时必须联网查证，不要凭记忆给型号、编号、参数。',
+				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
+				'成功：{"ok":true,"result":"结论，含具体参数、编号或坐标"}',
+				'做不到：{"ok":false,"reason":"为什么做不到，缺什么信息"}',
+				'',
+				'判断标准：信息够、能给出可直接执行的结论，才算 ok。',
+				'拿不准就报 ok:false 并说明缺什么，不要用猜测凑一个答案。',
+			].join('\n');
+
 			async function runSubAgent(role, task) {
 				const agent = resolveAgent(role);
 				const label = ROLE_LABEL[role] || role;
 				const messages = [
-					{
-						role: 'system',
-						content: `你是${label}专员，只负责这一块，不要越界。回答具体、简短，给参数和结论，不要寒暄。如果任务需要的信息不够，直接说缺什么。`,
-					},
+					{ role: 'system', content: SUB_AGENT_PROMPT.replace('{label}', label) },
 					{ role: 'user', content: String(task) },
 				];
-				return await callModel(messages, { agent, temperature: 0.2 });
+
+				const raw = await callModel(messages, {
+					agent,
+					temperature: 0.2,
+					// 分工 AI 也让它能查资料，否则给的型号可能是编的
+					tools: agent.provider === 'deepseek' ? [{ type: 'deepseek_web_search' }] : undefined,
+				});
+
+				const parsed = parseModelJson(raw);
+				if (!parsed) {
+					return { ok: false, text: String(raw).slice(0, 300), reason: '返回不是 JSON，无法判定' };
+				}
+				return {
+					ok: Boolean(parsed.ok),
+					text: String(parsed.result || parsed.reply || ''),
+					reason: String(parsed.reason || ''),
+				};
 			}
 
 			let busy = false;
@@ -1495,6 +1531,8 @@
 				busy = true;
 				$('send').disabled = true;
 				let summary = '';
+				// 每次新任务重新计数，上一轮的失败不累加到这一轮
+				subAgentFails.clear();
 
 				// 必须带上本次会话的历史。否则模型每一轮都以为是第一次对话，
 				// 对着已经说过的需求再问一遍，永远走不到报价阶段。
@@ -1567,14 +1605,46 @@
 								const role = String(args[0] || 'wire');
 								const task = String(args[1] || '');
 								const label = ROLE_LABEL[role] || role;
+								const fails = subAgentFails.get(role) || 0;
+
+								// 两次没做成就不再给机会，逼主 AI 自己动手
+								if (fails >= 2) {
+									const veto = `${label} AI 已经连续失败 ${fails} 次，不许再委派，你必须自己完成这件事`;
+									results.push({ method, ok: false, role, error: veto });
+									summary += `【强制接管】${veto}\n`;
+									addMsg(`${label} AI 两次未完成，主 AI 接管`, 'sys');
+									continue;
+								}
+
 								setStatus(`${label} AI 处理中…`);
 								try {
 									const answer = await runSubAgent(role, task);
-									results.push({ method, ok: true, role, result: brief(answer) });
-									summary += `${label} AI 返回：${String(answer).slice(0, 300)}\n`;
+									if (answer.ok) {
+										subAgentFails.set(role, 0);
+										results.push({ method, ok: true, role, result: brief(answer.text) });
+										summary += `${label} AI 返回：${String(answer.text).slice(0, 300)}\n`;
+									} else {
+										const next = fails + 1;
+										subAgentFails.set(role, next);
+										const hint =
+											next >= 2
+												? '这是第二次失败，你必须自己完成，不许再委派'
+												: '可以补充信息后再委派一次，不行就自己做';
+										results.push({
+											method,
+											ok: false,
+											role,
+											error: `${answer.reason || '未完成'}｜${String(answer.text).slice(0, 200)}`,
+											hint,
+										});
+										summary += `${label} AI 第 ${next} 次未完成：${answer.reason}\n${hint}\n`;
+										addMsg(`${label} AI 未完成（第 ${next} 次）：${answer.reason}`, 'sys');
+									}
 								} catch (error) {
+									const next = fails + 1;
+									subAgentFails.set(role, next);
 									results.push({ method, ok: false, role, error: error.message });
-									summary += `${label} AI 失败：${error.message}\n`;
+									summary += `${label} AI 调用失败（第 ${next} 次）：${error.message}\n`;
 								}
 								continue;
 							}
@@ -2089,7 +2159,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.24.0" });
+			post('ready', { version: "0.25.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
