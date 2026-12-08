@@ -15,3 +15,7 @@ extension/node_modules/
 extension/dist/
 extension/build/dist/
 extension/*.log
+
+# 本地预览缓存，跟代码无关
+.workbuddy/
+**/.workbuddy/
