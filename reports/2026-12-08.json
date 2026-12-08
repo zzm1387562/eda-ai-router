@@ -1,0 +1,26 @@
+{
+  "date": "2026-12-08",
+  "generated_at": "2026-12-08T13:09:11+08:00",
+  "tests": {
+    "passed": 12,
+    "failed": 0,
+    "errors": 0,
+    "exit_code": 0
+  },
+  "demo": {
+    "nets": 8,
+    "rounds": 1,
+    "stop_reason": "routed",
+    "length": 293,
+    "overflow": 0,
+    "unrouted": 0,
+    "cost": 293,
+    "ripped": 0
+  },
+  "source": {
+    "py_files": 8,
+    "py_lines": 510,
+    "open_marks": 0
+  },
+  "verdict": "baseline"
+}
