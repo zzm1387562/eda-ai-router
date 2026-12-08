@@ -1145,6 +1145,9 @@
 				'',
 				'绝不编造 uuid 和价格。器件参数要来自真实搜索结果，价格不确定时说明是估算。',
 				'上一轮的执行结果会以 user 消息形式给你，里面是真实返回，据此决定下一步。',
+				'',
+				'再次强调格式：整个回复只能是那一个 JSON 对象，第一个字符是 {，最后一个字符是 }，',
+				'不要把 JSON 包在代码块里，不要在前后写任何说明文字。写不进去的信息就放进 reply 字段里。',
 			].join('\n');
 
 			function apiUrl() {
@@ -1183,13 +1186,20 @@
 				}
 			}
 
+			// 返回 null 表示没解析出 JSON，调用方要降级成普通文本显示，
+			// 不能直接报错 —— 那样模型说的话用户一句都看不到。
 			function parseModelJson(raw) {
 				let text = String(raw).trim();
-				text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+				const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+				if (fence) text = fence[1].trim();
 				const start = text.indexOf('{');
 				const end = text.lastIndexOf('}');
-				if (start === -1 || end === -1) throw new Error('模型输出不是 JSON');
-				return JSON.parse(text.slice(start, end + 1));
+				if (start === -1 || end === -1) return null;
+				try {
+					return JSON.parse(text.slice(start, end + 1));
+				} catch {
+					return null;
+				}
 			}
 
 			// 硬截断会把 JSON 切成半个，模型拿到残缺片段就会编 uuid。
@@ -1264,12 +1274,12 @@
 					for (let step = 0; step < 6; step += 1) {
 						setStatus('正在思考…');
 						const raw = await callModel(messages);
-						let parsed;
-						try {
-							parsed = parseModelJson(raw);
-						} catch (error) {
-							addMsg(`模型输出无法解析：${error.message}`, 'sys err');
-							summary += `输出解析失败：${error.message}`;
+						const parsed = parseModelJson(raw);
+						if (!parsed) {
+							// 模型没按格式返回，就把原文摆出来。总比一句"解析失败"有用。
+							addMsg(String(raw).slice(0, 600), 'bot');
+							addMsg('（这条没按约定格式返回，未执行任何动作）', 'sys');
+							summary += `模型返回了非结构化文本，未执行动作\n`;
 							break;
 						}
 						if (parsed.reply) {
@@ -1349,7 +1359,9 @@
 					},
 				];
 				const raw = await callModel(messages);
-				return parseModelJson(raw);
+				const parsed = parseModelJson(raw);
+				if (!parsed) throw new Error('评审没有按格式返回');
+				return parsed;
 			}
 
 			let looping = false;
@@ -1619,7 +1631,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.16.0" });
+			post('ready', { version: "0.17.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
