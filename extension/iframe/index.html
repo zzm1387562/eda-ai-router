@@ -2464,7 +2464,17 @@
 
 								setStatus(`${label} AI 处理中…`);
 								try {
-									const answer = await runSubAgent(role, task);
+									// 副 AI 看不到画布。委派前把当前分布塞进去，
+									// 否则它只能凭空猜，结论必然是废的。
+									let sceneText = '';
+									try {
+										const data = await rpc('scene', []);
+										if (data && data.ok) sceneText = describeScene(data);
+									} catch {
+										/* 读不到就只给任务本身 */
+									}
+									const packed = sceneText ? `${task}\n\n【当前画布分布】\n${sceneText}` : task;
+									const answer = await runSubAgent(role, packed);
 									if (answer.ok) {
 										subAgentFails.set(role, 0);
 										results.push({ method, ok: true, role, result: brief(answer.text) });
@@ -3147,7 +3157,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.38.0" });
+			post('ready', { version: "0.38.1" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
