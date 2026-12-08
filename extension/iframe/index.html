@@ -258,6 +258,29 @@
 				color: var(--accent);
 				border-bottom-color: var(--accent);
 			}
+			#projSearchWrap {
+				display: none;
+				padding: 8px 8px 0;
+			}
+			#projSearchWrap.on {
+				display: block;
+			}
+			#projSearch {
+				width: 100%;
+				margin: 0;
+				padding: 6px 9px;
+				background: var(--card);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				color: var(--text);
+				font-family: inherit;
+				font-size: 12.5px;
+				outline: none;
+			}
+			#projSearch:focus {
+				border-color: var(--accent);
+			}
+
 			#drawerBody {
 				flex: 1;
 				overflow-y: auto;
@@ -509,6 +532,9 @@
 				<div class="tab active" data-tab="chat">对话</div>
 				<div class="tab" data-tab="project">工程</div>
 			</div>
+			<div id="projSearchWrap">
+				<input type="text" id="projSearch" placeholder="搜索工程" />
+			</div>
 			<div id="drawerBody"></div>
 			<button id="drawerAction">+ 新建对话</button>
 		</aside>
@@ -752,6 +778,7 @@
 					name,
 					agents: old.agents ?? 3,
 					strength: old.strength ?? config.strength,
+					convId: conv.id,
 					createdAt: Date.now(),
 				};
 				saveState();
@@ -796,6 +823,7 @@
 				body.innerHTML = '';
 				$('drawerAction').textContent =
 					drawerTab === 'chat' ? '+ 新建对话' : '+ 新建工程（在对话里说）';
+				$('projSearchWrap').classList.toggle('on', drawerTab === 'project');
 
 				if (drawerTab === 'chat') {
 					const list = [...state.conversations].reverse();
@@ -828,7 +856,15 @@
 				void loadProjectsInto(body);
 			}
 
+			let projectCache = [];
+			let projectLoaded = false;
+			let projectQuery = '';
+
 			async function loadProjectsInto(body) {
+				if (projectLoaded) {
+					renderProjectList();
+					return;
+				}
 				body.innerHTML = '<div class="row-item"><span class="sub">读取中...</span></div>';
 				try {
 					const teams = (await eda.dmt_Team.getAllTeamsInfo()) || [];
@@ -842,24 +878,59 @@
 							found.push({ uuid, name: info.friendlyName || state.projects[uuid].name || uuid });
 						}
 					}
-					body.innerHTML = '';
-					if (found.length === 0) {
-						body.innerHTML =
-							'<div class="row-item"><span class="sub">还没有 AI 创建的工程。在对话里让它建一个。</span></div>';
-						return;
-					}
-					for (const item of found) body.appendChild(buildProjectRow(item));
+					projectCache = found;
+					projectLoaded = true;
+					renderProjectList();
 				} catch (error) {
 					body.innerHTML = '';
 					addMsg(`读取工程失败：${error.message}`, 'sys err');
 				}
 			}
 
+			function renderProjectList() {
+				const body = $('drawerBody');
+				body.innerHTML = '';
+				if (projectCache.length === 0) {
+					body.innerHTML =
+						'<div class="row-item"><span class="sub">还没有 AI 创建的工程。跟它说一句要建什么。</span></div>';
+					return;
+				}
+				const q = projectQuery.trim().toLowerCase();
+				const list = q ? projectCache.filter((p) => p.name.toLowerCase().includes(q)) : projectCache;
+				if (list.length === 0) {
+					body.innerHTML = '<div class="row-item"><span class="sub">没有匹配的工程</span></div>';
+					return;
+				}
+				for (const item of list) body.appendChild(buildProjectRow(item));
+			}
+
+			// 点工程 = 进入这个工程专属的那段对话；没有就新建一段并绑上去
+			function enterProjectConversation(uuid, name) {
+				let conv = state.conversations.find((c) => c.projectUuid === uuid);
+				if (!conv) {
+					conv = {
+						id: `c${Date.now()}`,
+						title: name,
+						projectUuid: uuid,
+						messages: [],
+						createdAt: Date.now(),
+					};
+					state.conversations.push(conv);
+				}
+				state.currentId = conv.id;
+				if (state.projects[uuid]) state.projects[uuid].convId = conv.id;
+				saveState();
+				renderChat();
+				renderDrawer();
+				$('convTitle').textContent = name;
+				$('drawer').classList.remove('open');
+			}
+
 			function buildProjectRow(item) {
 				const meta = state.projects[item.uuid] || { agents: 3, strength: config.strength };
 				const wrap = document.createElement('div');
 				const row = document.createElement('div');
-				row.className = 'row-item';
+				row.className = `row-item${currentConv()?.projectUuid === item.uuid ? ' active' : ''}`;
 				const name = document.createElement('span');
 				name.textContent = item.name;
 				const sub = document.createElement('span');
@@ -868,9 +939,9 @@
 				row.appendChild(name);
 				row.appendChild(sub);
 
+				// 智能体常驻显示，不用再点开
 				const agents = document.createElement('div');
 				agents.className = 'agents';
-				agents.style.display = 'none';
 				for (let i = 1; i <= meta.agents; i += 1) {
 					const line = document.createElement('div');
 					line.className = 'agent';
@@ -884,9 +955,7 @@
 					agents.appendChild(line);
 				}
 
-				row.addEventListener('click', () => {
-					agents.style.display = agents.style.display === 'none' ? 'block' : 'none';
-				});
+				row.addEventListener('click', () => enterProjectConversation(item.uuid, item.name));
 				row.addEventListener('contextmenu', (event) => {
 					event.preventDefault();
 					showContextMenu(event, item.uuid, item.name);
@@ -1466,6 +1535,11 @@
 				addMsg('设置已保存', 'sys');
 			});
 
+			$('projSearch').addEventListener('input', () => {
+				projectQuery = $('projSearch').value;
+				renderProjectList();
+			});
+
 			$('send').addEventListener('click', sendMessage);
 
 			$('loopBtn').addEventListener('click', () => {
@@ -1542,9 +1616,10 @@
 
 			paintSettings();
 			setConnected(false);
-			if (state.conversations.length === 0) newConversation();
-			else renderChat();
-			post('ready', { version: "0.15.0" });
+			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
+			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
+			newConversation();
+			post('ready', { version: "0.16.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
