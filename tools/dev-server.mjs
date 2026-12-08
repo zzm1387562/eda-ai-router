@@ -14,7 +14,7 @@ const { WebSocketServer } = require('../extension/node_modules/ws');
 
 const PORT = 49631;
 
-const wss = new WebSocketServer({ port: PORT });
+const wss = new WebSocketServer({ host: '127.0.0.1', port: PORT });
 console.log(`[dev-server] listening on ws://127.0.0.1:${PORT}`);
 
 wss.on('listening', () => {
@@ -26,6 +26,14 @@ wss.on('connection', (socket, req) => {
 	console.log(`[dev-server] client connected from ${from}`);
 
 	socket.send(JSON.stringify({ type: 'handshake', service: 'eda-ai-router-dev' }));
+
+	// 连上后主动打一次心跳，验证扩展那边能收也能回。
+	setTimeout(() => {
+		if (socket.readyState === 1) {
+			socket.send(JSON.stringify({ type: 'ping' }));
+			console.log('[dev-server] ping sent');
+		}
+	}, 800);
 
 	socket.on('message', (raw) => {
 		const text = raw.toString();
