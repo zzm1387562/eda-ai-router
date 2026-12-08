@@ -1,0 +1,85 @@
+{
+	"name": "eda-ai-router",
+	"uuid": "6f9852cc07e64c5098e663e711afbd7a",
+	"displayName": "AI 布线助手",
+	"description": "让 AI 参与布线规划：读取网表、生成走线计划、按优先级协商后落地到画布。",
+	"version": "0.1.0",
+	"publisher": "zzm1387562",
+	"engines": {
+		"eda": "^3.2.0"
+	},
+	"license": "MIT",
+	"repository": {
+		"type": "extension-store",
+		"url": ""
+	},
+	"categories": "Other",
+	"keywords": [
+		"Tool",
+		"Routing"
+	],
+	"images": {
+		"logo": "./images/logo.png"
+	},
+	"homepage": "https://github.com/zzm1387562/eda-ai-router",
+	"bugs": "https://github.com/zzm1387562/eda-ai-router/issues",
+	"activationEvents": {},
+	"entry": "./dist/index",
+	"dependentExtensions": {},
+	"headerMenus": {
+		"home": [
+			{
+				"id": "aiRouterHome",
+				"title": "AI 布线助手",
+				"menuItems": [
+					{
+						"id": "openAssistantHome",
+						"title": "打开助手",
+						"registerFn": "openAssistant"
+					},
+					{
+						"id": "testBridgeHome",
+						"title": "测试本地连接",
+						"registerFn": "testBridge"
+					}
+				]
+			}
+		],
+		"sch": [
+			{
+				"id": "aiRouterSch",
+				"title": "AI 布线助手",
+				"menuItems": [
+					{
+						"id": "openAssistantSch",
+						"title": "打开助手",
+						"registerFn": "openAssistant"
+					},
+					{
+						"id": "testBridgeSch",
+						"title": "测试本地连接",
+						"registerFn": "testBridge"
+					}
+				]
+			}
+		],
+		"pcb": [
+			{
+				"id": "aiRouterPcb",
+				"title": "AI 布线助手",
+				"menuItems": [
+					{
+						"id": "openAssistantPcb",
+						"title": "打开助手",
+						"registerFn": "openAssistant"
+					},
+					{
+						"id": "testBridgePcb",
+						"title": "测试本地连接",
+						"registerFn": "testBridge"
+					}
+				]
+			}
+		]
+	}
+}

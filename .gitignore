@@ -9,3 +9,9 @@ Thumbs.db
 .idea/
 .vscode/
 tools/sync.log
+
+# 扩展工程
+extension/node_modules/
+extension/dist/
+extension/build/dist/
+extension/*.log
