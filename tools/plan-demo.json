@@ -1,0 +1,18 @@
+{
+	"components": [
+		{ "keyword": "0805", "ref": "R1" },
+		{ "keyword": "0805", "ref": "R2" },
+		{ "keyword": "0805", "ref": "R3" }
+	],
+	"nets": [
+		{ "name": "NET_A", "pins": ["R1.1", "R2.1"] },
+		{ "name": "NET_B", "pins": ["R2.2", "R3.1"] }
+	],
+	"layout": {
+		"startX": 200,
+		"startY": 200,
+		"gapX": 320,
+		"gapY": 220,
+		"perRow": 3
+	}
+}

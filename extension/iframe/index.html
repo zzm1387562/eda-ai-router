@@ -1210,6 +1210,11 @@
 				'',
 				'再次强调格式：整个回复只能是那一个 JSON 对象，第一个字符是 {，最后一个字符是 }，',
 				'不要把 JSON 包在代码块里，不要在前后写任何说明文字。写不进去的信息就放进 reply 字段里。',
+				'',
+				'【reply 怎么写】这是硬要求：最多两句话，60 字以内，只讲当前这一步在做什么，或者刚发现了什么要紧的事。',
+				'不要复述历史，不要罗列检查项，不要写「两点提醒请留意」这类长篇，不要重复上一轮说过的话。',
+				'选型细节、参数核对、价格说明这些内容留给 quote 阶段的器件表，不要塞进 reply。',
+				'用户看着屏幕等结果，he 要的是"在干什么"，不是一篇报告。',
 			].join('\n');
 
 			function apiUrl() {
@@ -1351,8 +1356,11 @@
 							break;
 						}
 						if (parsed.reply) {
-							addMsg(String(parsed.reply), 'bot');
-							summary += `${parsed.reply}\n`;
+							const text = String(parsed.reply);
+							// 提示词管不住时用界面兜底：屏幕上只留前 140 字，
+							// 完整内容仍进 summary 给下一轮模型看
+							addMsg(text.length > 140 ? `${text.slice(0, 140)}…` : text, 'bot');
+							summary += `${text}\n`;
 						}
 
 						if (parsed.form && parsed.stage !== 'build') {
@@ -1370,15 +1378,26 @@
 						const results = [];
 						for (const action of actions) {
 							const method = String(action.method || '');
-							const args = Array.isArray(action.args) ? action.args : [];
+							// 模型有时用 params、有时用 args、有时用 arguments，全接住，
+							// 只认一个的话它会静默传空数组，动作看起来执行了其实没参数
+							const rawArgs = action.args ?? action.params ?? action.arguments;
+							const args = Array.isArray(rawArgs) ? rawArgs : [];
 							setStatus(describeAction(method, args));
 							try {
 								const value = await rpc(`eda.${method}`, args);
 								results.push({ method, ok: true, result: brief(value) });
 								summary += `执行 ${method} 成功\n`;
 								if (method === 'dmt_Project.createProject' && value) {
-									bindConversationToProject(String(value), String(args[0] || '新工程'));
-									summary += `创建了工程 ${args[0]}，uuid=${value}\n`;
+									const newUuid = String(value);
+									bindConversationToProject(newUuid, String(args[0] || '新工程'));
+									summary += `创建了工程 ${args[0]}，uuid=${newUuid}\n`;
+									// 建完直接打开，不让模型再多花一轮。它经常忘了这步。
+									try {
+										await rpc('eda.dmt_Project.openProject', [newUuid]);
+										summary += '已自动打开该工程\n';
+									} catch (openError) {
+										summary += `自动打开失败：${openError.message}\n`;
+									}
 								}
 							} catch (error) {
 								results.push({ method, ok: false, error: error.message });
@@ -1848,7 +1867,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.20.0" });
+			post('ready', { version: "0.21.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
