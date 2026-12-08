@@ -215,6 +215,25 @@
 				border-color: var(--accent);
 				color: var(--accent);
 			}
+			#pauseBtn {
+				display: none;
+				padding: 8px 10px;
+				border: 1px solid var(--warn);
+				border-radius: 8px;
+				background: transparent;
+				color: var(--warn);
+				font-family: inherit;
+				font-size: 12.5px;
+				cursor: pointer;
+				height: 36px;
+				white-space: nowrap;
+			}
+			#pauseBtn.on {
+				display: block;
+			}
+			#pauseBtn:hover {
+				background: rgba(251, 191, 36, 0.12);
+			}
 			#drawer {
 				position: absolute;
 				top: 0;
@@ -547,7 +566,8 @@
 		<div id="statusbar"><span class="pulse"></span><span id="statusText"></span></div>
 
 		<footer>
-			<textarea id="input" rows="1" placeholder="说说你要做什么板子"></textarea>
+			<textarea id="input" rows="1" placeholder="说说你要做什么板子；运行中也能随时提意见"></textarea>
+			<button id="pauseBtn" title="暂停当前运行">■ 暂停</button>
 			<button id="loopBtn" title="联网核实当前方案：器件是否存在、参数是否匹配、价格是否在预算内">↻ 核实</button>
 			<button class="primary" id="send">发送</button>
 		</footer>
@@ -1587,6 +1607,8 @@
 
 			let busy = false;
 			let autonomous = false;
+			// 用户中途插进来的意见，优先于默认的「继续」
+			let pendingUserText = null;
 			// 主 AI 当前处在哪个阶段、是否宣布完工。用来决定要不要继续下一轮。
 			let lastStage = 'ask';
 			let lastDone = false;
@@ -1604,7 +1626,7 @@
 				}
 
 				busy = true;
-				$('send').disabled = true;
+				// 不禁用发送按钮：运行中还要靠它插入用户意见
 				let summary = '';
 				// 每次新任务重新计数，上一轮的失败不累加到这一轮
 				subAgentFails.clear();
@@ -1788,11 +1810,14 @@
 						messages.push({ role: 'user', content: `执行结果：${JSON.stringify(results)}` });
 					}
 				} catch (error) {
-					addMsg(`调用模型失败：${error.message}`, 'sys err');
-					summary += `调用模型失败：${error.message}`;
+					if (error.name === 'AbortError') {
+						summary += '（本轮被打断，按新要求重来）\n';
+					} else {
+						addMsg(`调用模型失败：${error.message}`, 'sys err');
+						summary += `调用模型失败：${error.message}`;
+					}
 				} finally {
 					busy = false;
-					$('send').disabled = false;
 					setStatus('');
 					renderDrawer();
 				}
@@ -2012,8 +2037,7 @@
 					return;
 				}
 				autonomous = true;
-				$('send').textContent = '■ 停止';
-				$('send').classList.remove('primary');
+				$('pauseBtn').classList.add('on');
 				let round = 0;
 				const MAX_ROUNDS = 60;
 
@@ -2021,11 +2045,16 @@
 					while (autonomous && round < MAX_ROUNDS) {
 						round += 1;
 						lastDone = false;
-						if (round > 1) addMsg(`—— 继续第 ${round} 轮 ——`, 'sys');
-						const text =
-							round === 1
-								? initialText
-								: '继续推进，直到整个工程完成。不用问我，你自己判断下一步该做什么。';
+
+						// 用户的意见优先，其次才走默认的推进指令
+						const inserted = pendingUserText;
+						pendingUserText = null;
+						let text;
+						if (inserted) text = inserted;
+						else if (round === 1) text = initialText;
+						else text = '继续推进，直到整个工程完成。不用问我，你自己判断下一步该做什么。';
+
+						addMsg(`—— 第 ${round} 轮 ——`, 'sys');
 						await runAgent(text);
 						if (!autonomous) {
 							addMsg('已停止', 'sys');
@@ -2041,21 +2070,25 @@
 					if (round >= MAX_ROUNDS) addMsg(`到达 ${MAX_ROUNDS} 轮上限，已自动停止`, 'sys');
 				} finally {
 					autonomous = false;
-					$('send').textContent = '发送';
-					$('send').classList.add('primary');
+					$('pauseBtn').classList.remove('on');
 				}
 			}
 
 			function sendMessage() {
-				// 运行中点发送 = 停止
-				if (autonomous) {
-					autonomous = false;
-					currentAbort?.abort();
-					addMsg('已停止', 'sys');
-					return;
-				}
 				const text = $('input').value.trim();
 				if (!text) return;
+
+				// 运行中发消息 = 插入意见，不打断流程，只掐掉这次思考
+				if (autonomous) {
+					addMsg(text, 'user', true);
+					$('input').value = '';
+					$('input').style.height = 'auto';
+					pendingUserText = text;
+					currentAbort?.abort();
+					addMsg('已插入你的意见，正在按新要求调整', 'sys');
+					return;
+				}
+
 				const conv = ensureConversation();
 				const hasUserMsg = conv.messages.some((m) => m.kind === 'user');
 				if (!hasUserMsg && !conv.projectUuid) {
@@ -2234,6 +2267,12 @@
 				renderProjectList();
 			});
 
+			$('pauseBtn').addEventListener('click', () => {
+				autonomous = false;
+				currentAbort?.abort();
+				addMsg('已暂停。要继续就在输入框说一句，或者直接点发送。', 'sys');
+			});
+
 			$('send').addEventListener('click', sendMessage);
 
 			$('loopBtn').addEventListener('click', () => {
@@ -2305,7 +2344,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.28.0" });
+			post('ready', { version: "0.29.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
