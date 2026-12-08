@@ -1843,11 +1843,13 @@
 					/* 同理 */
 				}
 
-				// 以前建过的工程：新对话里说"接着做那个板"时靠它找回，而不是再建一个
-				for (const [uuid, meta] of Object.entries(state.projects || {})) {
-					if (!meta || !meta.name) continue;
-					env.aiProjects.push({ uuid, name: meta.name });
-					if (env.aiProjects.length >= 8) break;
+				// 以前建过的工程，按创建时间倒序，最近做的排最前。
+				// 重启 EDA 后如果没恢复工程，用户说"接着做"，就靠这个找回。
+				const records = Object.entries(state.projects || {})
+					.filter(([, meta]) => meta && meta.name)
+					.sort((a, b) => Number(b[1].createdAt || 0) - Number(a[1].createdAt || 0));
+				for (const [uuid, meta] of records.slice(0, 8)) {
+					env.aiProjects.push({ uuid, name: meta.name, createdAt: Number(meta.createdAt || 0) });
 				}
 
 				return env;
@@ -1876,17 +1878,17 @@
 				}
 
 				if (env.aiProjects.length) {
-					lines.push('别的会话留下的工程（只是给你认名字用的，除非用户点名要进，否则不要打开）：');
+					lines.push('你做过的工程（最近做的排最前，只用来认名字）：');
 					for (const item of env.aiProjects) lines.push(`  ${item.name}（${item.uuid}）`);
 				}
 
 				lines.push('');
 				lines.push('【工程归属铁律，优先级高于用户的任何模糊说法】');
 				lines.push('1. 本对话已有绑定工程 → 在它里面做，不许 createProject。');
-				lines.push('2. 本对话没有绑定工程 → 默认 createProject 新建一个，这是常规路径，不要犹豫、不要先去翻旧工程。');
-				lines.push('3. 不要自作主张打开"你以前建过的工程"。那是别的会话留下的，用户没让你进就别进。');
-				lines.push('4. 只有用户明确说"接着做之前那块板""打开某个工程"时，才 openProject 打开已有的。');
-				lines.push('5. 用户从工程列表点进来的对话，已经绑定了工程，走第 1 条。');
+				lines.push('2. EDA 里已经打开了某个工程 → 就在那个工程里做，不要新建。代码会把它绑到本对话。');
+				lines.push('3. EDA 里什么都没开，但用户说"继续""接着做""打开之前那个" → 用 openProject 打开上面列表的第一个，不要新建。');
+				lines.push('4. EDA 里什么都没开，用户又要做一件新东西 → 这时才 createProject。');
+				lines.push('5. 用户明说"新建一个工程""另做一个" → 无条件新建，不受前几条约束。');
 				lines.push('6. createProject 和 openProject 你都有权限，都能调通。不要声称"我没有权限"。');
 				lines.push('');
 				lines.push('【删除铁律，代码会强制检查】');
@@ -2383,6 +2385,8 @@
 			let lastDone = false;
 			// 阶段属于对话，不属于全局。切对话要能看出来。
 			let lastConvId = null;
+			// 最近一轮实测到的环境，建工程前要用它判断 EDA 里到底开着什么
+			let lastEnv = null;
 			// 工作模式必须由用户明确一次：补充旧板还是新建。
 			// 没确认之前代码禁止任何删除，确认成 continue 之后也禁止删除。
 			let workMode = null;
@@ -2439,6 +2443,17 @@
 					env = await snapshotEnv();
 				} catch {
 					env = null;
+				}
+				lastEnv = env;
+
+				// EDA 里实际开着的工程才是准的。
+				// 用户切了工程、或者关掉软件重开后 EDA 恢复了上次那个，
+				// 这段对话都要跟着走，不能还惦记着上一个。
+				// 这条判断放在代码里，不交给模型，也不靠提示词。
+				if (env && env.currentProject && env.currentProject.uuid !== currentConv()?.projectUuid) {
+					bindConversationToProject(env.currentProject.uuid, env.currentProject.name);
+					env.boundProject = env.currentProject.uuid;
+					addMsg(`已跟随 EDA 当前工程「${env.currentProject.name}」`, 'sys');
 				}
 				const systemText = env ? `${SYSTEM_PROMPT}\n\n${envBlock(env)}` : SYSTEM_PROMPT;
 				const messages = [{ role: 'system', content: systemText }, ...trimmed];
@@ -3164,6 +3179,30 @@
 							if (method === 'dmt_Project.createProject') {
 								const boundUuid = currentConv()?.projectUuid;
 
+								// 用户嘴上说的是"继续"，EDA 里却什么都没开。
+								// 他想的是刚才那块板，不是从头再来。这里直接改成打开最近那个。
+								const continueHint = /继续|接着|之前那个|刚才那个|上一次|还没画完|没画完/.test(
+									String(userText || ''),
+								);
+								const recent = lastEnv && lastEnv.aiProjects && lastEnv.aiProjects[0];
+								if (!boundUuid && !wantsNewProject && continueHint && recent) {
+									summary += `用户要接着做，改为打开最近的工程 ${recent.name}\n`;
+									results.push({
+										method,
+										ok: true,
+										result: `已改为打开最近的工程「${recent.name}」（${recent.uuid}），没有新建。请在这个工程里继续。`,
+									});
+									addMsg(`改为打开上次那个工程「${recent.name}」`, 'sys');
+									try {
+										await rpc('eda.dmt_Project.openProject', [recent.uuid]);
+										bindConversationToProject(recent.uuid, recent.name);
+										summary += '已打开并绑定\n';
+									} catch (e) {
+										summary += `打开失败：${e.message}\n`;
+									}
+									continue;
+								}
+
 								// 情况一：对话已绑定工程 -> 拒绝新建，切回绑定工程
 								if (boundUuid && !wantsNewProject) {
 									const boundName = state.projects[boundUuid]?.name || boundUuid;
@@ -3236,11 +3275,11 @@
 										summary += `打开工作台失败：${workbenchError.message}\n`;
 									}
 								}
-								// 打开了已有工程却没绑定，下一轮它又会以为是新任务再建一个。
-								// 这里补绑：一个对话只对应一个工程。
+								// 打开了另一个工程就把绑定换过去。用户明确要求切工程，
+								// 对话要跟着走，不能还挂在旧的上面。
 								if (method === 'dmt_Project.openProject' && value) {
 									const openedUuid = String(args[0] || '');
-									if (openedUuid && !currentConv()?.projectUuid) {
+									if (openedUuid && openedUuid !== currentConv()?.projectUuid) {
 										const openedName = state.projects[openedUuid]?.name || '已打开工程';
 										bindConversationToProject(openedUuid, openedName);
 										summary += `已把工程 ${openedName} 绑定到本对话\n`;
@@ -3885,7 +3924,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.47.0" });
+			post('ready', { version: "0.48.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
