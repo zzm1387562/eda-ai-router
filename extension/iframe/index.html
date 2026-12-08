@@ -975,9 +975,16 @@
 			);
 
 			/* ---- 需求表单 ---- */
+			let lastFormCard = null;
+
 			function renderForm(form, onSubmit) {
+				// 模型有时会重复发表单，先清掉上一张没提交的，避免堆叠
+				if (lastFormCard && lastFormCard.parentNode) {
+					lastFormCard.remove();
+				}
 				const card = document.createElement('div');
 				card.className = 'form-card';
+				lastFormCard = card;
 				const values = {};
 
 				for (const field of form.fields || []) {
@@ -1017,6 +1024,7 @@
 					);
 					submit.disabled = true;
 					submit.textContent = '已提交';
+					lastFormCard = null;
 					onSubmit(`确认以下需求：\n${lines.join('\n')}`);
 				});
 				card.appendChild(submit);
@@ -1032,6 +1040,10 @@
 				'【严格分三阶段，不许跳步】',
 				'阶段一 stage=ask：问清需求。用户第一次提出要求时，不要动任何接口，只输出一个表单。',
 				'  必问四项：要做什么板子、预算区间、应用场景、焊接方式（手焊或回流焊）。',
+				'  重要：先读对话历史。用户已经说清楚的项目不要再问，fields 里只放还缺的项。',
+				'  四项都齐了就直接进入阶段二，绝对不要重复发表单。',
+				'  如果用户说的是一句完整需求（例如"做一块 STM32 最小系统板"），把它当成 goal 已给出，',
+				'  只补问预算、场景、焊接方式这三项。',
 				'阶段二 stage=quote：拿到需求后出选型与报价。列出器件型号、立创编号、数量、单价、小计、合计，',
 				'  并明确说明是否在预算内。这一阶段仍然不要建工程，等用户确认。',
 				'阶段三 stage=build：用户明确说"可以""开始""就这样"之后，才创建工程、放器件。',
@@ -1164,7 +1176,20 @@
 				busy = true;
 				$('send').disabled = true;
 				let summary = '';
-				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: userText }];
+
+				// 必须带上本次会话的历史。否则模型每一轮都以为是第一次对话，
+				// 对着已经说过的需求再问一遍，永远走不到报价阶段。
+				const conv = ensureConversation();
+				const history = [];
+				for (const msg of conv.messages) {
+					if (msg.kind === 'user') history.push({ role: 'user', content: msg.text });
+					else if (msg.kind === 'bot') history.push({ role: 'assistant', content: msg.text });
+				}
+				const trimmed = history.slice(-14);
+				if (trimmed.length === 0 || trimmed[trimmed.length - 1].content !== userText) {
+					trimmed.push({ role: 'user', content: userText });
+				}
+				const messages = [{ role: 'system', content: SYSTEM_PROMPT }, ...trimmed];
 
 				try {
 					for (let step = 0; step < 6; step += 1) {
@@ -1519,7 +1544,7 @@
 			setConnected(false);
 			if (state.conversations.length === 0) newConversation();
 			else renderChat();
-			post('ready', { version: "0.14.0" });
+			post('ready', { version: "0.15.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
