@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<title>虚拟工作台</title>
+	<style>
+		:root {
+			--bg: #12151b;
+			--panel: #1a1f27;
+			--card: #222833;
+			--border: #2e3644;
+			--text: #dfe5ee;
+			--sub: #8794a7;
+			--accent: #4c9aff;
+			--ok: #37c47f;
+			--warn: #e0a03a;
+			--bad: #e5615c;
+			--paper: #f7f9fc;
+			--ink: #25303f;
+		}
+		* { box-sizing: border-box; }
+		html, body {
+			margin: 0;
+			height: 100%;
+			background: var(--bg);
+			color: var(--text);
+			font: 13px/1.5 "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+			overflow: hidden;
+		}
+		header {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 8px 12px;
+			border-bottom: 1px solid var(--border);
+			background: var(--panel);
+		}
+		header .title { font-weight: 600; margin-right: auto; }
+		header .title small { color: var(--sub); font-weight: 400; margin-left: 8px; }
+		button {
+			background: var(--card);
+			color: var(--text);
+			border: 1px solid var(--border);
+			border-radius: 6px;
+			padding: 5px 11px;
+			font-size: 12.5px;
+			cursor: pointer;
+		}
+		button:hover { border-color: var(--accent); color: var(--accent); }
+		button.primary {
+			background: var(--accent);
+			border-color: var(--accent);
+			color: #fff;
+		}
+		button.primary:disabled {
+			opacity: .4;
+			cursor: not-allowed;
+			background: var(--card);
+			border-color: var(--border);
+			color: var(--sub);
+		}
+		main {
+			display: grid;
+			grid-template-columns: 1fr 300px;
+			height: calc(100% - 45px);
+		}
+		#stage {
+			position: relative;
+			padding: 12px;
+			overflow: auto;
+			background: #0e1116;
+		}
+		#canvas {
+			width: 100%;
+			height: auto;
+			display: block;
+			border-radius: 4px;
+			box-shadow: 0 6px 24px rgba(0, 0, 0, .45);
+			cursor: default;
+			user-select: none;
+		}
+		aside {
+			border-left: 1px solid var(--border);
+			background: var(--panel);
+			display: flex;
+			flex-direction: column;
+			overflow: hidden;
+		}
+		.sect {
+			padding: 10px 12px;
+			border-bottom: 1px solid var(--border);
+		}
+		.sect h3 {
+			margin: 0 0 8px;
+			font-size: 12px;
+			font-weight: 600;
+			color: var(--sub);
+			letter-spacing: .04em;
+		}
+		.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+		.stat {
+			background: var(--card);
+			border-radius: 6px;
+			padding: 6px 8px;
+		}
+		.stat b { display: block; font-size: 16px; }
+		.stat span { color: var(--sub); font-size: 11.5px; }
+		#checks { flex: 1; overflow-y: auto; }
+		.check {
+			display: flex;
+			gap: 7px;
+			padding: 4px 0;
+			font-size: 12px;
+			line-height: 1.45;
+		}
+		.check i { font-style: normal; flex: 0 0 auto; }
+		.check.ok i { color: var(--ok); }
+		.check.warn i { color: var(--warn); }
+		.check.bad i { color: var(--bad); }
+		.check span { color: var(--text); }
+		#parts { max-height: 40%; overflow-y: auto; }
+		.part-row {
+			display: flex;
+			align-items: baseline;
+			gap: 6px;
+			padding: 4px 6px;
+			border-radius: 5px;
+			font-size: 12px;
+			cursor: pointer;
+		}
+		.part-row:hover { background: var(--card); }
+		.part-row.on { background: rgba(76, 154, 255, .16); }
+		.part-row b { color: var(--accent); font-weight: 600; }
+		.part-row em { color: var(--sub); font-style: normal; margin-left: auto; font-size: 11px; }
+		#log {
+			padding: 8px 12px;
+			font-size: 11.5px;
+			color: var(--sub);
+			border-top: 1px solid var(--border);
+			max-height: 90px;
+			overflow-y: auto;
+		}
+		#log div { padding: 1px 0; }
+		.hint { color: var(--sub); font-size: 11.5px; margin: 6px 0 0; }
+	</style>
+</head>
+<body>
+	<header>
+		<span class="title">虚拟工作台<small id="docLabel">未读取</small></span>
+		<button id="refresh">刷新</button>
+		<button id="auto">自动同步：开</button>
+		<button id="apply" class="primary" disabled>应用改动</button>
+	</header>
+
+	<main>
+		<div id="stage">
+			<svg id="canvas" viewBox="0 0 1170 825" preserveAspectRatio="xMidYMid meet"></svg>
+		</div>
+		<aside>
+			<div class="sect">
+				<h3>当前页</h3>
+				<div class="stats">
+					<div class="stat"><b id="nParts">0</b><span>器件</span></div>
+					<div class="stat"><b id="nWires">0</b><span>连线</span></div>
+					<div class="stat"><b id="nPins">0</b><span>引脚</span></div>
+					<div class="stat"><b id="nPending">0</b><span>待应用</span></div>
+				</div>
+				<p class="hint">拖器件改位置，虚线框是待应用的新位置。确认后点「应用改动」才写进 EDA。</p>
+			</div>
+			<div class="sect" id="checks">
+				<h3>校验</h3>
+				<div id="checkList"></div>
+			</div>
+			<div class="sect" id="parts">
+				<h3>器件</h3>
+				<div id="partList"></div>
+			</div>
+			<div id="log"></div>
+		</aside>
+	</main>
+
+	<script>
+		const $ = (id) => document.getElementById(id);
+		let seq = 0;
+		let pendingRpc = new Map();
+		let scene = null;
+		let pending = new Map();
+		let selected = null;
+		let dragging = null;
+		let autoTimer = null;
+
+		function log(text) {
+			const line = document.createElement('div');
+			line.textContent = text;
+			$('log').prepend(line);
+			while ($('log').childElementCount > 40) $('log').lastElementChild.remove();
+		}
+
+		function rpc(path, args) {
+			return new Promise((resolve, reject) => {
+				if (window.parent === window) {
+					reject(new Error('不在 EDA 内运行'));
+					return;
+				}
+				const id = 'w' + (++seq);
+				pendingRpc.set(id, { resolve, reject });
+				window.parent.postMessage({ source: 'eda-ai-router', type: 'rpc', payload: { id, method: path, args } }, '*');
+				setTimeout(() => {
+					if (pendingRpc.has(id)) {
+						pendingRpc.delete(id);
+						reject(new Error('调用超时：' + path));
+					}
+				}, 40000);
+			});
+		}
+
+		// 移动不走反射层，主线程另开了通道
+		function moveParts(moves) {
+			return new Promise((resolve, reject) => {
+				const id = 'm' + (++seq);
+				pendingRpc.set(id, { resolve, reject });
+				window.parent.postMessage({ source: 'eda-ai-router', type: 'move', payload: { id, moves } }, '*');
+				setTimeout(() => {
+					if (pendingRpc.has(id)) {
+						pendingRpc.delete(id);
+						reject(new Error('移动超时'));
+					}
+				}, 30000);
+			});
+		}
+
+		window.addEventListener('message', (event) => {
+			const msg = event.data;
+			if (!msg || msg.source !== 'eda-ai-router-host') return;
+			if (msg.type !== 'rpc-result') return;
+			const waiter = pendingRpc.get(msg.payload.id);
+			if (!waiter) return;
+			pendingRpc.delete(msg.payload.id);
+			if (msg.payload.ok) waiter.resolve(msg.payload.data);
+			else waiter.reject(new Error(String(msg.payload.data)));
+		});
+
+		function el(name, attrs) {
+			const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+			for (const key in attrs) node.setAttribute(key, attrs[key]);
+			return node;
+		}
+
+		// 没有真实符号图形，用引脚坐标的包围盒估一个框。
+		// 这是示意，不是 EDA 的渲染结果，看整体分布够用。
+		function boxOf(part) {
+			if (!part.pins || part.pins.length === 0) {
+				return { x: part.x - 45, y: part.y - 32, w: 90, h: 64 };
+			}
+			const xs = part.pins.map((p) => p.x);
+			const ys = part.pins.map((p) => p.y);
+			const minX = Math.min.apply(null, xs);
+			const maxX = Math.max.apply(null, xs);
+			const minY = Math.min.apply(null, ys);
+			const maxY = Math.max.apply(null, ys);
+			const pad = 24;
+			return {
+				x: minX - pad,
+				y: minY - pad,
+				w: Math.max(maxX - minX + pad * 2, 58),
+				h: Math.max(maxY - minY + pad * 2, 48),
+			};
+		}
+
+		function render() {
+			const svg = $('canvas');
+			svg.innerHTML = '';
+			if (!scene || !scene.ok) {
+				svg.appendChild(el('rect', { x: 0, y: 0, width: 1170, height: 825, fill: '#1b2028' }));
+				const tip = el('text', {
+					x: 585, y: 412, fill: '#8794a7', 'font-size': 22, 'text-anchor': 'middle',
+				});
+				tip.textContent = (scene && scene.reason) || '点右上角刷新读取当前页';
+				svg.appendChild(tip);
+				return;
+			}
+
+			svg.appendChild(el('rect', { x: 0, y: 0, width: 1170, height: 825, fill: 'var(--paper)' }));
+			svg.appendChild(el('rect', {
+				x: 80, y: 60, width: 1010, height: 640, fill: 'none',
+				stroke: '#dbe3ee', 'stroke-width': 1.5, 'stroke-dasharray': '8 6',
+			}));
+
+			for (const wire of scene.wires) {
+				const pts = wire.points || [];
+				if (pts.length < 2) continue;
+				const d = pts.map((p) => p[0] + ',' + p[1]).join(' ');
+				svg.appendChild(el('polyline', {
+					points: d, fill: 'none',
+					stroke: wire.net ? '#2f6fd0' : '#8a97a8',
+					'stroke-width': 1.8,
+				}));
+			}
+
+			for (const part of scene.parts) {
+				const box = boxOf(part);
+				const isSel = selected === part.ref;
+				const g = el('g', { 'data-ref': part.ref });
+				g.appendChild(el('rect', {
+					x: box.x, y: box.y, width: box.w, height: box.h,
+					rx: 4, fill: isSel ? '#dceaff' : '#ffffff',
+					stroke: isSel ? '#4c9aff' : '#44546b', 'stroke-width': isSel ? 2 : 1.2,
+				}));
+				for (const pin of part.pins || []) {
+					g.appendChild(el('circle', { cx: pin.x, cy: pin.y, r: 3, fill: '#2b7a4b' }));
+				}
+				const label = el('text', {
+					x: box.x + 5, y: box.y - 5, fill: '#1f3555',
+					'font-size': 13, 'font-weight': 600,
+				});
+				label.textContent = (part.ref || '?') + '  ' + (part.name || '');
+				g.appendChild(label);
+
+				if (pending.has(part.ref)) {
+					const target = pending.get(part.ref);
+					const dx = target.x - part.x;
+					const dy = target.y - part.y;
+					g.appendChild(el('rect', {
+						x: box.x + dx, y: box.y + dy, width: box.w, height: box.h,
+						rx: 4, fill: 'rgba(76,154,255,.12)',
+						stroke: '#4c9aff', 'stroke-width': 1.6, 'stroke-dasharray': '6 4',
+					}));
+				}
+				svg.appendChild(g);
+			}
+		}
+
+		function check() {
+			const list = $('checkList');
+			list.innerHTML = '';
+			if (!scene || !scene.ok) {
+				list.innerHTML = '<div class="check warn"><i>!</i><span>没有读到画布</span></div>';
+				return;
+			}
+
+			const items = [];
+			const boxes = scene.parts.map((p) => ({ ref: p.ref, box: boxOf(p) }));
+
+			let overlaps = 0;
+			for (let i = 0; i < boxes.length; i += 1) {
+				for (let j = i + 1; j < boxes.length; j += 1) {
+					const a = boxes[i].box;
+					const b = boxes[j].box;
+					if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+						overlaps += 1;
+						if (items.length < 8) {
+							items.push({ level: 'bad', text: boxes[i].ref + ' 与 ' + boxes[j].ref + ' 框重叠' });
+						}
+					}
+				}
+			}
+			if (overlaps === 0) items.unshift({ level: 'ok', text: '没有器件框重叠' });
+
+			let outside = 0;
+			for (const item of boxes) {
+				const b = item.box;
+				if (b.x < 80 || b.y < 60 || b.x + b.w > 1090 || b.y + b.h > 700) {
+					outside += 1;
+					items.push({ level: 'warn', text: item.ref + ' 超出安全区或压住标题栏' });
+				}
+			}
+			if (outside === 0) items.unshift({ level: 'ok', text: '全部落在图框安全区内' });
+
+			// 悬空端点：线的端点附近没有引脚
+			const pinPoints = [];
+			for (const part of scene.parts) for (const pin of part.pins || []) pinPoints.push([pin.x, pin.y]);
+			let dangling = 0;
+			for (const wire of scene.wires) {
+				const pts = wire.points || [];
+				for (const end of [pts[0], pts[pts.length - 1]]) {
+					if (!end) continue;
+					const hit = pinPoints.some((p) => Math.abs(p[0] - end[0]) <= 6 && Math.abs(p[1] - end[1]) <= 6);
+					if (!hit) {
+						dangling += 1;
+						if (items.length < 14) {
+							items.push({ level: 'warn', text: (wire.net || '无名线') + ' 的端点 (' + end[0] + ',' + end[1] + ') 没接上引脚' });
+						}
+					}
+				}
+			}
+			if (dangling === 0 && scene.wires.length > 0) items.push({ level: 'ok', text: '连线端点都落在引脚上' });
+
+			for (const item of items) {
+				const row = document.createElement('div');
+				row.className = 'check ' + item.level;
+				row.innerHTML = '<i>' + (item.level === 'ok' ? '✓' : item.level === 'bad' ? '×' : '!') + '</i>';
+				const span = document.createElement('span');
+				span.textContent = item.text;
+				row.appendChild(span);
+				list.appendChild(row);
+			}
+		}
+
+		function renderList() {
+			const list = $('partList');
+			list.innerHTML = '';
+			if (!scene || !scene.ok) return;
+			for (const part of scene.parts) {
+				const row = document.createElement('div');
+				row.className = 'part-row' + (selected === part.ref ? ' on' : '');
+				const name = document.createElement('b');
+				name.textContent = part.ref || '?';
+				const model = document.createElement('span');
+				model.textContent = part.name || part.footprint || '';
+				const pos = document.createElement('em');
+				pos.textContent = '(' + Math.round(part.x) + ',' + Math.round(part.y) + ')';
+				row.appendChild(name);
+				row.appendChild(model);
+				row.appendChild(pos);
+				row.addEventListener('click', () => {
+					selected = selected === part.ref ? null : part.ref;
+					render();
+					renderList();
+				});
+				list.appendChild(row);
+			}
+		}
+
+		function paintStats() {
+			const parts = (scene && scene.ok && scene.parts) || [];
+			const wires = (scene && scene.ok && scene.wires) || [];
+			let pins = 0;
+			for (const p of parts) pins += (p.pins || []).length;
+			$('nParts').textContent = parts.length;
+			$('nWires').textContent = wires.length;
+			$('nPins').textContent = pins;
+			$('nPending').textContent = pending.size;
+			$('apply').disabled = pending.size === 0;
+			$('apply').textContent = pending.size ? '应用改动（' + pending.size + '）' : '应用改动';
+			$('docLabel').textContent =
+				scene && scene.ok && scene.document ? '文档 ' + String(scene.document.uuid).slice(0, 8) : '未读取';
+		}
+
+		function refresh() {
+			return rpc('scene', [])
+				.then((data) => {
+					scene = data;
+					pending.clear();
+					selected = null;
+					render();
+					check();
+					renderList();
+					paintStats();
+					if (!data || !data.ok) log('读取失败：' + ((data && data.reason) || '未知原因'));
+					return data;
+				})
+				.catch((error) => {
+					scene = { ok: false, reason: error.message };
+					render();
+					check();
+					paintStats();
+					log('读取异常：' + error.message);
+				});
+		}
+
+		function toSvg(evt) {
+			const svg = $('canvas');
+			const rect = svg.getBoundingClientRect();
+			return {
+				x: ((evt.clientX - rect.left) / rect.width) * 1170,
+				y: ((evt.clientY - rect.top) / rect.height) * 825,
+			};
+		}
+
+		$('canvas').addEventListener('mousedown', (evt) => {
+			if (!scene || !scene.ok) return;
+			const target = evt.target.closest('g[data-ref]');
+			if (!target) return;
+			const ref = target.getAttribute('data-ref');
+			const part = scene.parts.find((p) => p.ref === ref);
+			if (!part) return;
+			const at = toSvg(evt);
+			dragging = { ref, part, dx: part.x - at.x, dy: part.y - at.y };
+			selected = ref;
+			evt.preventDefault();
+		});
+
+		window.addEventListener('mousemove', (evt) => {
+			if (!dragging) return;
+			const at = toSvg(evt);
+			const snap = (v) => Math.round(v / 10) * 10;
+			pending.set(dragging.ref, {
+				x: snap(at.x + dragging.dx),
+				y: snap(at.y + dragging.dy),
+			});
+			render();
+			paintStats();
+		});
+
+		window.addEventListener('mouseup', () => {
+			if (!dragging) return;
+			dragging = null;
+			renderList();
+		});
+
+		$('refresh').addEventListener('click', () => {
+			log('手动刷新');
+			void refresh();
+		});
+
+		$('auto').addEventListener('click', () => {
+			if (autoTimer) {
+				clearInterval(autoTimer);
+				autoTimer = null;
+				$('auto').textContent = '自动同步：关';
+			} else {
+				autoTimer = setInterval(() => {
+					if (dragging || pending.size > 0) return;
+					void refresh();
+				}, 3000);
+				$('auto').textContent = '自动同步：开';
+			}
+		});
+
+		$('apply').addEventListener('click', async () => {
+			if (pending.size === 0) return;
+			const moves = [];
+			for (const [ref, pos] of pending) {
+				const part = scene.parts.find((p) => p.ref === ref);
+				if (!part) continue;
+				moves.push({ id: part.id, x: pos.x, y: pos.y });
+			}
+			if (moves.length === 0) return;
+			$('apply').disabled = true;
+			try {
+				await moveParts(moves);
+				log('已应用 ' + moves.length + ' 处移动');
+				pending.clear();
+				await refresh();
+			} catch (error) {
+				log('应用失败：' + error.message);
+				$('apply').disabled = false;
+			}
+		});
+
+		autoTimer = setInterval(() => {
+			if (dragging || pending.size > 0) return;
+			void refresh();
+		}, 3000);
+
+		log('工作台已启动，正在读取当前页');
+		void refresh();
+	</script>
+</body>
+</html>

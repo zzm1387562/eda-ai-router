@@ -1483,6 +1483,8 @@
 				'sch_PrimitiveComponent.getAllPrimitiveId -> []',
 				'',
 				'内建动作（不落到 eda 接口，由面板处理，你可以随时用）：',
+				'__virtual -> []  读虚拟画布：每个器件在画布的哪个方位、哪些框重叠、哪些越界、几处线悬空。',
+				'  这是判断版式的首选，比 __observe 的裸坐标好用，因为它已经把结论算好了。',
 				'__observe -> []  读取当前画布：有哪些器件、各在哪、几个引脚、几条线，',
 				'  另外返回 currentProject（当前打开的工程）、boundProject（本对话绑定的工程 uuid）。',
 				'  要回到自己那个工程，就 openProject(boundProject)。别在别的工程里乱画。',
@@ -1834,6 +1836,88 @@
 				lines.push('   不许把已有的页和器件当成不存在，重头再建一遍。');
 				lines.push('5. 用户说"再建一个工程""另做一个"这类明确要求时，才允许新建。');
 				lines.push('6. 判断不了就选"接着做已有的"，不要选"新建"。');
+
+				return lines.join('\n');
+			}
+
+			// 没有真实符号图形，用引脚包围盒估一个框。示意用，判断分布足够。
+			function partBox(part) {
+				if (!part.pins || part.pins.length === 0) {
+					return { x: part.x - 45, y: part.y - 32, w: 90, h: 64 };
+				}
+				const xs = part.pins.map((p) => p.x);
+				const ys = part.pins.map((p) => p.y);
+				const minX = Math.min.apply(null, xs);
+				const maxX = Math.max.apply(null, xs);
+				const minY = Math.min.apply(null, ys);
+				const maxY = Math.max.apply(null, ys);
+				const pad = 24;
+				return {
+					x: minX - pad,
+					y: minY - pad,
+					w: Math.max(maxX - minX + pad * 2, 58),
+					h: Math.max(maxY - minY + pad * 2, 48),
+				};
+			}
+
+			// 把虚拟画布翻成模型能直接用的描述：
+			// 方位词 + 重叠结论 + 越界结论 + 悬空数量。
+			// 给裸坐标它反而算不明白，给结论它才知道该动谁。
+			function describeScene(data) {
+				if (!data || !data.ok) {
+					return `读不到当前页：${(data && data.reason) || '未知原因'}`;
+				}
+				const parts = data.parts || [];
+				const wires = data.wires || [];
+				if (parts.length === 0) return '这一页还是空的，没有任何器件。';
+
+				const cx = 585;
+				const cy = 412;
+				const boxes = parts.map((p) => ({ ref: p.ref || '?', name: p.name || '', box: partBox(p) }));
+				const lines = [`共 ${parts.length} 个器件、${wires.length} 条连线。方位以画布中心 (585,412) 为参照：`];
+
+				for (const b of boxes.slice(0, 20)) {
+					const mx = b.box.x + b.box.w / 2;
+					const my = b.box.y + b.box.h / 2;
+					const col = mx < cx - 80 ? '偏左' : mx > cx + 80 ? '偏右' : '居中';
+					const rowName = my < cy - 80 ? '偏上' : my > cy + 80 ? '偏下' : '中部';
+					lines.push(
+						`- ${b.ref}${b.name ? `(${b.name})` : ''} 在${rowName}${col}，中心 (${Math.round(mx)},${Math.round(my)})`,
+					);
+				}
+				if (boxes.length > 20) lines.push(`- 另外还有 ${boxes.length - 20} 个器件没列出`);
+
+				const dup = [];
+				for (let i = 0; i < boxes.length; i += 1) {
+					for (let j = i + 1; j < boxes.length; j += 1) {
+						const a = boxes[i].box;
+						const b = boxes[j].box;
+						if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h) {
+							dup.push(`${boxes[i].ref} 与 ${boxes[j].ref}`);
+						}
+					}
+				}
+				lines.push(dup.length ? `重叠：${dup.slice(0, 6).join('、')}，必须分开` : '重叠：无');
+
+				const out = boxes.filter(
+					(b) => b.box.x < 80 || b.box.y < 60 || b.box.x + b.box.w > 1090 || b.box.y + b.box.h > 700,
+				);
+				lines.push(out.length ? `越界：${out.map((b) => b.ref).join('、')} 超出安全区` : '越界：无');
+
+				const pinPoints = [];
+				for (const part of parts) for (const pin of part.pins || []) pinPoints.push([pin.x, pin.y]);
+				let dangling = 0;
+				for (const wire of wires) {
+					const pts = wire.points || [];
+					for (const end of [pts[0], pts[pts.length - 1]]) {
+						if (!end) continue;
+						const hit = pinPoints.some(
+							(p) => Math.abs(p[0] - end[0]) <= 6 && Math.abs(p[1] - end[1]) <= 6,
+						);
+						if (!hit) dangling += 1;
+					}
+				}
+				lines.push(dangling ? `悬空端点：${dangling} 处线没接到引脚上` : '悬空端点：无');
 
 				return lines.join('\n');
 			}
@@ -2335,6 +2419,21 @@
 							}
 
 							// 内建动作先处理，不往 eda 接口上打
+							if (method === '__virtual') {
+								setStatus('正在读虚拟画布…');
+								try {
+									const data = await rpc('scene', []);
+									const text = describeScene(data);
+									results.push({ method, ok: Boolean(data && data.ok), result: text });
+									summary += `虚拟画布：\n${text}\n`;
+									addMsg('已读取虚拟画布分布', 'sys');
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `虚拟画布读取失败：${error.message}\n`;
+								}
+								continue;
+							}
+
 							if (method === '__observe') {
 								setStatus('正在读取画布…');
 								try {
@@ -3048,7 +3147,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.37.0" });
+			post('ready', { version: "0.38.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',

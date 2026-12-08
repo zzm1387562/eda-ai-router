@@ -22,6 +22,37 @@ export function openAssistant(): void {
 	void openPanel();
 }
 
+/**
+ * 虚拟工作台：用真实数据在本地重建一块画布，
+ * 先在本地摆好、校验通过，再一次性落到 EDA。
+ * 它和助手面板一样，只通过 postMessage 里的 rpc 通道拿数据。
+ */
+export function openWorkbench(): void {
+	void openWorkbenchPanel();
+}
+
+async function openWorkbenchPanel(): Promise<void> {
+	try {
+		const opened = await eda.sys_IFrame.openIFrame(
+			'/iframe/workbench.html',
+			1000,
+			720,
+			'eda-ai-router-workbench',
+			{
+				title: '虚拟工作台 · 先摆好再落到画布',
+				minimizeButton: true,
+				minimizeStyle: 'constricted',
+				maximizeButton: true,
+			},
+		);
+		if (!opened) {
+			eda.sys_Message.showToastMessage('工作台未能打开');
+		}
+	} catch (error) {
+		eda.sys_Message.showToastMessage(`工作台打开失败：${String(error)}`);
+	}
+}
+
 async function openPanel(): Promise<void> {
 	try {
 		const opened = await eda.sys_IFrame.openIFrame('/iframe/index.html', 480, 700, PANEL_ID, {
@@ -211,6 +242,80 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return parts.join('');
 }
 
+function flattenPoints(flat: number[]): number[][] {
+	const out: number[][] = [];
+	for (let i = 0; i + 1 < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
+	return out;
+}
+
+/**
+ * 把当前原理图页读成一个纯数据模型。
+ * 这是「影子画布」的地基：器件、引脚真实坐标、连线全部结构化，
+ * 工作台用它渲染，AI 用它判断分布，两边看到的是同一份事实。
+ */
+async function buildScene(): Promise<Record<string, unknown>> {
+	const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+	if (!doc || doc.documentType !== 1) {
+		return { ok: false, reason: '当前不是原理图页，先切到原理图再打开工作台', document: doc ?? null };
+	}
+
+	const ids = await eda.sch_PrimitiveComponent.getAllPrimitiveId();
+	const parts: Array<Record<string, unknown>> = [];
+	for (const id of Array.isArray(ids) ? ids : []) {
+		try {
+			const got = await eda.sch_PrimitiveComponent.get([id]);
+			const item = (Array.isArray(got) ? got[0] : got) as unknown as Record<string, unknown> | undefined;
+			if (!item || item.componentType !== 'part') continue;
+			const rawPins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id);
+			const pins = (Array.isArray(rawPins) ? rawPins : []).map((pin) => {
+				const p = pin as unknown as Record<string, unknown>;
+				return {
+					number: String(p.pinNumber ?? ''),
+					name: String(p.pinName ?? ''),
+					x: Number(p.x ?? 0),
+					y: Number(p.y ?? 0),
+				};
+			});
+			parts.push({
+				id: String(id),
+				ref: String(item.designator ?? ''),
+				name: String(item.name ?? ''),
+				footprint: String(item.footprint ?? ''),
+				x: Number(item.x ?? 0),
+				y: Number(item.y ?? 0),
+				rotation: Number(item.rotation ?? 0),
+				pins,
+			});
+		} catch {
+			/* 单个器件读失败不该拖垮整张图 */
+		}
+	}
+
+	const wireIds = await eda.sch_PrimitiveWire.getAllPrimitiveId();
+	const wires: Array<Record<string, unknown>> = [];
+	for (const id of Array.isArray(wireIds) ? wireIds : []) {
+		try {
+			const got = await eda.sch_PrimitiveWire.get([id]);
+			const item = (Array.isArray(got) ? got[0] : got) as unknown as Record<string, unknown> | undefined;
+			if (!item) continue;
+			const raw = item.line ?? item.points ?? [];
+			const points =
+				Array.isArray(raw) && Array.isArray(raw[0]) ? (raw as number[][]) : flattenPoints(raw as number[]);
+			wires.push({ id: String(id), net: String(item.net ?? ''), points });
+		} catch {
+			/* 同理 */
+		}
+	}
+
+	return {
+		ok: true,
+		document: { uuid: doc.uuid, documentType: doc.documentType },
+		page: { width: 1170, height: 825 },
+		parts,
+		wires,
+	};
+}
+
 /**
  * 把画布导成 PNG 再转 base64。
  * EDA 没有截图接口，但制造数据里开了文档导出（PNG/SVG/PDF），
@@ -275,7 +380,17 @@ async function handleRpc(
 	// 先回一个「已收到」，面板就能区分是请求没送到、还是接口本身在卡
 	replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-ack', payload: { id } }, '*');
 	try {
-		const data = await invokePath(String(req.method ?? ''), req.args ?? []);
+		const name = String(req.method ?? '');
+		// 命令表优先：工作台要的 scene 这类聚合命令不在 eda 命名空间里。
+		// 不在表里的仍走反射层，老写法不受影响。
+		if (COMMANDS[name]) {
+			const first = Array.isArray(req.args) ? req.args[0] : undefined;
+			const payload = first && typeof first === 'object' ? (first as Record<string, unknown>) : {};
+			const data = await COMMANDS[name](payload);
+			send({ id, ok: true, data, ms: Date.now() - started });
+			return;
+		}
+		const data = await invokePath(name, req.args ?? []);
 		send({ id, ok: true, data: serialize(data), ms: Date.now() - started });
 	} catch (error) {
 		send({ id, ok: false, data: String(error), ms: Date.now() - started });
@@ -335,6 +450,10 @@ const COMMANDS: Record<string, Command> = {
 	'boards': async () => eda.dmt_Board.getAllBoardsInfo(),
 	'schematics': async () => eda.dmt_Schematic.getAllSchematicsInfo(),
 	'current-doc': async () => eda.dmt_SelectControl.getCurrentDocumentInfo(),
+
+	// 虚拟工作台的数据源：一次把当前原理图页的器件、引脚、连线全捞出来。
+	// 工作台和助手都调它，避免各自拼装导致两边看到的东西不一样。
+	'scene': async () => buildScene(),
 
 	// 选择集：按当前文档类型分支，避免在错误文档上调错接口
 	'selected': async () => {

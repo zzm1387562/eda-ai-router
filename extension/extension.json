@@ -3,7 +3,7 @@
 	"uuid": "6f9852cc07e64c5098e663e711afbd7a",
 	"displayName": "AI 布线助手",
 	"description": "让 AI 参与布线规划：读取网表、生成走线计划、按优先级协商后落地到画布。",
-	"version": "0.37.0",
+	"version": "0.38.0",
 	"publisher": "zzm1387562",
 	"engines": {
 		"eda": "^3.2.0"
@@ -38,6 +38,11 @@
 						"registerFn": "openAssistant"
 					},
 					{
+						"id": "openWorkbenchHome",
+						"title": "打开虚拟工作台",
+						"registerFn": "openWorkbench"
+					},
+					{
 						"id": "testBridgeHome",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
@@ -56,6 +61,11 @@
 						"registerFn": "openAssistant"
 					},
 					{
+						"id": "openWorkbenchSch",
+						"title": "打开虚拟工作台",
+						"registerFn": "openWorkbench"
+					},
+					{
 						"id": "testBridgeSch",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
@@ -72,6 +82,11 @@
 						"id": "openAssistantPcb",
 						"title": "打开助手",
 						"registerFn": "openAssistant"
+					},
+					{
+						"id": "openWorkbenchPcb",
+						"title": "打开虚拟工作台",
+						"registerFn": "openWorkbench"
 					},
 					{
 						"id": "testBridgePcb",
