@@ -478,6 +478,35 @@
 			.form-card button:hover {
 				background: var(--accent-hover);
 			}
+			.alt-title {
+				font-size: 12px;
+				color: var(--muted);
+				margin-bottom: 2px;
+			}
+			.alt-item {
+				border: 1px solid var(--border);
+				border-radius: 8px;
+				padding: 9px 10px;
+				display: flex;
+				flex-direction: column;
+				gap: 4px;
+			}
+			.alt-name {
+				font-size: 13px;
+				font-weight: 500;
+				color: var(--accent);
+			}
+			.alt-line {
+				font-size: 12px;
+				color: var(--text);
+				line-height: 1.6;
+			}
+			.alt-label {
+				color: var(--muted);
+			}
+			.alt-item button {
+				margin-top: 5px;
+			}
 
 			#ctxMenu {
 				position: absolute;
@@ -1373,6 +1402,82 @@
 				return summary || '本轮没有产生动作';
 			}
 
+			/* ---- 替代方案选择卡 ---- */
+			function renderAlternatives(items) {
+				const card = document.createElement('div');
+				card.className = 'form-card';
+
+				const title = document.createElement('div');
+				title.className = 'alt-title';
+				title.textContent = '核实发现更优选择，要不要换';
+				card.appendChild(title);
+
+				const buttons = [];
+
+				for (const item of items) {
+					const block = document.createElement('div');
+					block.className = 'alt-item';
+
+					const name = document.createElement('div');
+					name.className = 'alt-name';
+					name.textContent = String(item.name || '替代方案');
+					block.appendChild(name);
+
+					const rows = [
+						['改动', item.change],
+						['好处', item.pros],
+						['代价', item.cons],
+					];
+					for (const [label, value] of rows) {
+						if (!value) continue;
+						const line = document.createElement('div');
+						line.className = 'alt-line';
+						const b = document.createElement('span');
+						b.className = 'alt-label';
+						b.textContent = `${label}：`;
+						const t = document.createElement('span');
+						t.textContent = String(value);
+						line.appendChild(b);
+						line.appendChild(t);
+						block.appendChild(line);
+					}
+
+					const use = document.createElement('button');
+					use.textContent = '采用这个';
+					use.addEventListener('click', () => {
+						for (const btn of buttons) {
+							btn.disabled = true;
+						}
+						use.textContent = '已采用';
+						const text = `采用替代方案「${item.name}」，改动是：${item.change || ''}。请按这个方案重新准备，先不要动工程。`;
+						addMsg(text, 'user');
+						void runAgent(text);
+					});
+					buttons.push(use);
+					block.appendChild(use);
+					card.appendChild(block);
+				}
+
+				const keep = document.createElement('button');
+				keep.textContent = '保留原方案';
+				keep.style.background = 'transparent';
+				keep.style.color = 'var(--text)';
+				keep.style.borderColor = 'var(--border)';
+				keep.addEventListener('click', () => {
+					for (const btn of buttons) {
+						btn.disabled = true;
+					}
+					keep.disabled = true;
+					keep.textContent = '保留原方案';
+					addMsg('保留原方案，不换。', 'user');
+				});
+				buttons.push(keep);
+				card.appendChild(keep);
+
+				$('chat').appendChild(card);
+				$('chat').scrollTop = $('chat').scrollHeight;
+			}
+
 			/* ---- 方案核实：联网查证，不推进执行 ---- */
 			const REVIEW_PROMPT = [
 				'你是硬件方案审核者。用户要做一块板子，你负责联网核实这个方案站不站得住。',
@@ -1386,7 +1491,10 @@
 				'5. 有没有更常见、更容易买到、更便宜的替代型号',
 				'',
 				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
-				'{"reply":"这一轮查了什么，结论是什么","found":"核实到的具体事实，尽量带型号和立创编号","issue":"发现的问题，没有就写 无","fix":"建议怎么改，没有就写 无","done":false}',
+				'{"reply":"这一轮查了什么，结论是什么","found":"核实到的具体事实，尽量带型号和立创编号","issue":"发现的问题，没有就写 无","fix":"建议怎么改，没有就写 无","done":false,"alternatives":[]}',
+				'',
+				'alternatives 是给用户挑的替代方案，只在确实存在更优选择时给，否则留空数组。每项结构：',
+				'{"name":"方案简称","change":"跟原方案比改了什么","pros":"好处，要具体","cons":"代价或风险，要具体"}',
 				'',
 				'全部查完且方案确认可行时，把 done 设成 true。',
 				'查不到就承认查不到，绝不编造编号和价格。',
@@ -1424,6 +1532,7 @@
 				looping = true;
 				$('loopBtn').textContent = '■ 停止';
 				const findings = [];
+				const alternatives = [];
 
 				try {
 					for (let round = 1; round <= maxRounds; round += 1) {
@@ -1474,10 +1583,21 @@
 							findings.push(`第 ${round} 轮：${line}`);
 						}
 
+						if (Array.isArray(parsed.alternatives)) {
+							for (const alt of parsed.alternatives) {
+								if (alt && alt.name) alternatives.push(alt);
+							}
+						}
+
 						if (parsed.done) {
 							addMsg('核实完成，方案可以往下走', 'sys');
 							break;
 						}
+					}
+
+					// 查完把替代方案摆出来让用户自己挑，不替他决定
+					if (alternatives.length > 0) {
+						renderAlternatives(alternatives.slice(0, 3));
 					}
 				} finally {
 					looping = false;
@@ -1728,7 +1848,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.19.0" });
+			post('ready', { version: "0.20.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
