@@ -900,6 +900,14 @@
 			// 导出的 File 对象没法过 postMessage，所以在主线程里就转好了。
 			async function captureView() {
 				if (window.parent === window) throw new Error('不在 EDA 内运行');
+				// 导出接口只对原理图开放。PCB 那边只有 PDF，喂不了模型，
+				// 所以非原理图页直接跳过，不当成故障。
+				const doc = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
+				if (!doc || doc.documentType !== 1) {
+					const quiet = new Error('当前不是原理图页，跳过截图');
+					quiet.silent = true;
+					throw quiet;
+				}
 				const id = `v${++rpcSeq}`;
 				const shot = await new Promise((resolve, reject) => {
 					pendingRpc.set(id, { resolve, reject });
@@ -2080,6 +2088,8 @@
 			// 主 AI 当前处在哪个阶段、是否宣布完工。用来决定要不要继续下一轮。
 			let lastStage = 'ask';
 			let lastDone = false;
+			// 阶段属于对话，不属于全局。切对话要能看出来。
+			let lastConvId = null;
 
 			async function runAgent(userText) {
 				if (busy) {
@@ -2102,6 +2112,13 @@
 				// 必须带上本次会话的历史。否则模型每一轮都以为是第一次对话，
 				// 对着已经说过的需求再问一遍，永远走不到报价阶段。
 				const conv = ensureConversation();
+				// 换了对话就得重新走 ask。否则新对话会继承上一段的 build 阶段，
+				// 一开口还没说清需求就开始截图、动手。
+				if (lastConvId !== conv.id) {
+					lastStage = 'ask';
+					lastDone = false;
+					lastConvId = conv.id;
+				}
 				const history = [];
 				for (const msg of conv.messages) {
 					if (msg.kind === 'user') history.push({ role: 'user', content: msg.text });
@@ -2136,9 +2153,9 @@
 				try {
 					for (let step = 0; step < 10; step += 1) {
 						setStatus('正在思考…');
-						// 每一步动手前先截一张。模型看的是此刻的真实画面，
-						// 不是它记忆里的坐标。判断依据从数字换成图像。
-						if (config.visionEvery !== false && !visionBroken) {
+						// 只有真正进入画板阶段才截图。
+						// 收需求、报价这两个阶段画布根本没动，截图纯属白花钱和时间。
+						if (config.visionEvery !== false && !visionBroken && lastStage === 'build') {
 							try {
 								setStatus('正在截图…');
 								const shot = await captureView();
@@ -2158,7 +2175,7 @@
 								};
 								messages.push(shotMsg);
 							} catch (error) {
-								addMsg(`截图失败：${error.message}，本轮按坐标判断`, 'sys');
+								if (!error.silent) addMsg(`截图失败：${error.message}，本轮按坐标判断`, 'sys');
 							}
 						}
 
@@ -3228,7 +3245,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.39.0" });
+			post('ready', { version: "0.39.1" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
