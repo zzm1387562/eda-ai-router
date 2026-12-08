@@ -1303,6 +1303,8 @@
 				'【build 阶段的执行纪律】',
 				'createProject 会自动创建一块板子（Board1，已经带原理图页和 PCB），不要再调 createBoard，不然会多出一块空板。',
 				'建完工程要 openProject 打开，再 getCurrentProjectInfo 拿到 schematic.page[0].uuid，用 openDocument 打开那个页面，之后才能放器件。',
+				'原理图页的 documentUuid 只能来自 data[].schematic.page[].uuid。board.uuid 和 pcb.uuid 都不是文档 id，拿它们试一定失败。',
+				'放器件之前如果不确定页面开着，先 __observe 看 document 字段，或者直接调 sch_ 动作——面板会自动帮你切到原理图页。',
 				'build 阶段要连着做完，不要中途停下来等用户确认。同一个动作连续失败两次才停手。',
 				'收尾时给一句话总结：放了几个器件、连了几条线、还有什么没做。',
 				'',
@@ -1464,6 +1466,34 @@
 			/* ---- 内建能力：观察画布、委派给分工 AI ---- */
 			// 这两个不落到 eda 接口上，由面板自己处理。
 			// 主 AI 想"看一眼现在画到哪了"或者"让连线专员算"，就用它们。
+			function wait(ms) {
+				return new Promise((resolve) => setTimeout(resolve, ms));
+			}
+
+			// 原理图写入前，必须确认目标页面真的是激活状态。
+			// 否则 create 照样会执行，器件落在看不见的页面上，
+			// 用户以为没动，实际画到别处去了。
+			async function ensureSchematicOpen() {
+				const doc = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
+				if (doc && typeof doc === 'object' && doc.documentType === 1) return doc;
+
+				const project = await rpc('eda.dmt_Project.getCurrentProjectInfo', []).catch(() => null);
+				const board = (project?.data || []).find((item) => item.itemType === 'Board');
+				const page = board?.schematic?.page?.[0];
+				if (!page) return null;
+
+				setStatus(`正在切到原理图页 ${page.name}…`);
+				await rpc('eda.dmt_EditorControl.openDocument', [page.uuid]);
+				await wait(1000);
+
+				const opened = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []).catch(() => null);
+				if (opened && typeof opened === 'object' && opened.documentType === 1) {
+					addMsg(`已切到原理图页 ${page.name}`, 'sys');
+					return opened;
+				}
+				return null;
+			}
+
 			async function observeBoard() {
 				const doc = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []);
 				if (!doc || typeof doc !== 'object' || !doc.uuid) {
@@ -1518,6 +1548,8 @@
 
 			const SUB_AGENT_PROMPT = [
 				'你是{label}专员，只负责这一块，不越界。',
+				'你没有 EDA 运行时，不能执行任何接口调用。不要尝试 openDocument、create 这类动作，',
+				'也不要声称自己"打不开工程"——这不是你的活。你只负责给出结论和参数，执行由主 AI 完成。',
 				'需要事实依据时必须联网查证，不要凭记忆给型号、编号、参数。',
 				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
 				'成功：{"ok":true,"result":"结论，含具体参数、编号或坐标"}',
@@ -1700,6 +1732,17 @@
 									summary += `${label} AI 调用失败（第 ${next} 次）：${error.message}\n`;
 								}
 								continue;
+							}
+
+							// 原理图写入前先确认页面开着，否则会画到用户看不见的地方
+							if (method.startsWith('sch_')) {
+								const ready = await ensureSchematicOpen();
+								if (!ready) {
+									results.push({ method, ok: false, error: '没有可用的原理图页' });
+									summary += `${method} 跳过：原理图页没打开\n`;
+									addMsg('原理图页没打开，已跳过这次写入', 'sys');
+									continue;
+								}
 							}
 
 							// createProject 自带一块板，模型常画蛇添足再建一块空板。
@@ -2262,7 +2305,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.27.0" });
+			post('ready', { version: "0.28.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
