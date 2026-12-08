@@ -1274,7 +1274,9 @@
 				'sch_PrimitiveComponent.getAllPrimitiveId -> []',
 				'',
 				'内建动作（不落到 eda 接口，由面板处理，你可以随时用）：',
-				'__observe -> []  读取当前画布：有哪些器件、各在哪、几个引脚、几条线。想掌握现状时先调它。',
+				'__observe -> []  读取当前画布：有哪些器件、各在哪、几个引脚、几条线，',
+				'  另外返回 currentProject（当前打开的工程）、boundProject（本对话绑定的工程 uuid）。',
+				'  要回到自己那个工程，就 openProject(boundProject)。别在别的工程里乱画。',
 				'__delegate -> ["wire","任务描述"]  把一块具体的活交给分工 AI，role 可选 board / component / wire。',
 				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
 				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
@@ -1295,6 +1297,8 @@
 				'',
 				'再次强调格式：整个回复只能是那一个 JSON 对象，第一个字符是 {，最后一个字符是 }，',
 				'不要把 JSON 包在代码块里，不要在前后写任何说明文字。写不进去的信息就放进 reply 字段里。',
+				'绝对不要输出 DSML、invoke、parameter、XML 标签这类工具调用语法，那是另一套机制，这里只收 JSON。',
+				'要用动作就写进 actions 数组，格式是 {"method":"名字","args":[...]}，不要用别的写法。',
 				'',
 				'【build 阶段的执行纪律】',
 				'createProject 会自动创建一块板子（Board1，已经带原理图页和 PCB），不要再调 createBoard，不然会多出一块空板。',
@@ -1383,8 +1387,30 @@
 				}
 			}
 
-			// 返回 null 表示没解析出 JSON，调用方要降级成普通文本显示，
-			// 不能直接报错 —— 那样模型说的话用户一句都看不到。
+			// 模型有时不写 JSON，改用工具调用标记（DSML 那种 invoke/parameter 结构）。
+			// 与其报错白跑一轮，不如把标记解析成 actions 直接执行。
+			function parseToolCalls(raw) {
+				const text = String(raw);
+				if (!/DSML/i.test(text)) return null;
+
+				const chunks = text.split(/invoke\s+name=/i).slice(1);
+				if (chunks.length === 0) return null;
+
+				const actions = [];
+				for (const chunk of chunks) {
+					const nameMatch = chunk.match(/^\s*"([^"]+)"/);
+					if (!nameMatch) continue;
+					const name = nameMatch[1];
+					const args = [];
+					const paramRe = /parameter\s+name="[^"]+"[^>]*>([\s\S]*?)<\//gi;
+					let hit;
+					while ((hit = paramRe.exec(chunk))) {
+						args.push(hit[1].trim());
+					}
+					actions.push({ method: name, args });
+				}
+				return actions.length > 0 ? actions : null;
+			}
 			function parseModelJson(raw) {
 				let text = String(raw).trim();
 				const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -1467,8 +1493,17 @@
 				}
 
 				const wireIds = await rpc('eda.sch_PrimitiveWire.getAllPrimitiveId', []).catch(() => []);
+				const project = await rpc('eda.dmt_Project.getCurrentProjectInfo', []).catch(() => null);
+				const bound = currentConv()?.projectUuid || null;
+
 				return {
 					document: doc.uuid,
+					// 主 AI 靠这两个字段判断"我该在哪个工程里干活"
+					currentProject:
+						project && typeof project === 'object'
+							? { uuid: project.uuid, name: project.friendlyName || project.name }
+							: null,
+					boundProject: bound,
 					componentCount: parts.length,
 					components: parts,
 					wireCount: Array.isArray(wireIds) ? wireIds.length : 0,
@@ -1560,9 +1595,17 @@
 					for (let step = 0; step < 10; step += 1) {
 						setStatus('正在思考…');
 						const raw = await callModel(messages);
-						const parsed = parseModelJson(raw);
+						let parsed = parseModelJson(raw);
 						if (!parsed) {
-							// 模型没按格式返回，就把原文摆出来。总比一句"解析失败"有用。
+							// 退一步：模型可能改用工具调用标记，能解析就照做
+							const toolCalls = parseToolCalls(raw);
+							if (toolCalls) {
+								parsed = { reply: '', actions: toolCalls, stage: lastStage };
+								addMsg(`按工具调用格式解析出 ${toolCalls.length} 个动作`, 'sys');
+							}
+						}
+						if (!parsed) {
+							// 两种格式都不认，就把原文摆出来。总比一句"解析失败"有用。
 							addMsg(String(raw).slice(0, 600), 'bot');
 							addMsg('（这条没按约定格式返回，未执行任何动作）', 'sys');
 							summary += `模型返回了非结构化文本，未执行动作\n`;
@@ -2219,7 +2262,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.26.0" });
+			post('ready', { version: "0.27.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
