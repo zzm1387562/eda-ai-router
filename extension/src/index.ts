@@ -65,10 +65,17 @@ function onPanelMessage(event: MessageEvent): void {
 	if (!message || message.source !== 'eda-ai-router') {
 		return;
 	}
+	// 回消息必须用 event.source 指回发消息的那个窗口。
+	// 之前用 querySelectorAll('iframe') 查，EDA 的 Dialog 里根本查不到，
+	// 结果请求发出去了、响应回不来，面板那边就一直等到超时。
+	const replyTo = event.source as Window | null;
 
 	switch (message.type) {
 		case 'ready': {
-			broadcast({ source: 'eda-ai-router-host', type: 'connection', payload: { connected } });
+			replyTo?.postMessage(
+				{ source: 'eda-ai-router-host', type: 'connection', payload: { connected } },
+				'*',
+			);
 			break;
 		}
 		case 'save-config': {
@@ -83,19 +90,29 @@ function onPanelMessage(event: MessageEvent): void {
 			eda.sys_Message.showToastMessage(
 				`收到方案请求：强度 ${req.strength}，要求 ${(req.requirement ?? '').length} 字`,
 			);
-			pushLog('方案请求已收到，但模型层还没接');
 			break;
 		}
 		case 'run': {
 			eda.sys_Message.showToastMessage('收到布线请求，调度层尚未接入');
-			pushLog('布线请求已收到，调度层还没接');
 			break;
 		}
 		// 面板通过这条把任意 eda 调用转进来，主线程执行后回传。
 		// 面板里那段 Proxy 代理就是靠它，写法跟主线程一致。
 		case 'rpc': {
 			const req = message.payload as { id?: string; method?: string; args?: unknown[] };
-			void handleRpc(req);
+			void handleRpc(req, replyTo);
+			break;
+		}
+		case 'diag': {
+			const req = message.payload as { id?: string };
+			replyTo?.postMessage(
+				{
+					source: 'eda-ai-router-host',
+					type: 'diag-result',
+					payload: { id: req?.id, ok: true, version: extensionConfig.version },
+				},
+				'*',
+			);
 			break;
 		}
 		case 'chat': {
@@ -110,25 +127,23 @@ function onPanelMessage(event: MessageEvent): void {
 	}
 }
 
-async function handleRpc(req: { id?: string; method?: string; args?: unknown[] }): Promise<void> {
+async function handleRpc(
+	req: { id?: string; method?: string; args?: unknown[] },
+	replyTo: Window | null,
+): Promise<void> {
 	const id = String(req.id ?? '');
 	if (!id) {
 		return;
 	}
 	const started = Date.now();
+	const send = (payload: Record<string, unknown>) => {
+		replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-result', payload }, '*');
+	};
 	try {
 		const data = await invokePath(String(req.method ?? ''), req.args ?? []);
-		broadcast({
-			source: 'eda-ai-router-host',
-			type: 'rpc-result',
-			payload: { id, ok: true, data: serialize(data), ms: Date.now() - started },
-		});
+		send({ id, ok: true, data: serialize(data), ms: Date.now() - started });
 	} catch (error) {
-		broadcast({
-			source: 'eda-ai-router-host',
-			type: 'rpc-result',
-			payload: { id, ok: false, data: String(error), ms: Date.now() - started },
-		});
+		send({ id, ok: false, data: String(error), ms: Date.now() - started });
 	}
 }
 

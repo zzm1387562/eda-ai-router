@@ -459,7 +459,7 @@
 							pendingRpc.delete(id);
 							reject(new Error(`调用超时：${path}`));
 						}
-					}, 20000);
+					}, 60000);
 				});
 			}
 
@@ -835,6 +835,8 @@
 					setConnected(Boolean(msg.payload && msg.payload.connected));
 				} else if (msg.type === 'log') {
 					addMsg(msg.payload.text, 'sys');
+				} else if (msg.type === 'diag-result') {
+					addMsg(`主线程回话正常（扩展 v${msg.payload.version}）`, 'sys');
 				} else if (msg.type === 'rpc-result') {
 					const result = msg.payload;
 					const waiter = pendingRpc.get(result.id);
@@ -847,7 +849,12 @@
 
 			paintSettings();
 			setConnected(false);
-			post('ready', { version: "0.8.0" });
+			post('ready', { version: "0.9.0" });
+
+			// 启动握手：主线程若能回话，说明 postMessage 双向通
+			setTimeout(() => {
+				post('diag', { id: 'boot' });
+			}, 400);
 		</script>
 	</body>
 </html>
