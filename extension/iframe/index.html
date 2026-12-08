@@ -1843,19 +1843,18 @@
 				}
 
 				if (env.aiProjects.length) {
-					lines.push('你以前建过的工程：');
+					lines.push('别的会话留下的工程（只是给你认名字用的，除非用户点名要进，否则不要打开）：');
 					for (const item of env.aiProjects) lines.push(`  ${item.name}（${item.uuid}）`);
 				}
 
 				lines.push('');
 				lines.push('【工程归属铁律，优先级高于用户的任何模糊说法】');
-				lines.push('1. 本对话已有绑定工程 → 先 openProject 切回去，在它里面继续做。绝对不许 createProject。');
-				lines.push('2. 本对话没有绑定工程，但上面"你以前建过的工程"里有对得上这次需求的 → openProject 打开它接着做，不要新建。');
-				lines.push('3. 只有确实没有任何已有工程符合需求时，才 createProject，而且一次只建一个。');
-				lines.push('4. 动手前先看上面几行：工程里有几块板、几张页、当前页有几个图元。已经有东西就接着做，');
-				lines.push('   不许把已有的页和器件当成不存在，重头再建一遍。');
-				lines.push('5. 用户说"再建一个工程""另做一个"这类明确要求时，才允许新建。');
-				lines.push('6. 判断不了就选"接着做已有的"，不要选"新建"。');
+				lines.push('1. 本对话已有绑定工程 → 在它里面做，不许 createProject。');
+				lines.push('2. 本对话没有绑定工程 → 默认 createProject 新建一个，这是常规路径，不要犹豫、不要先去翻旧工程。');
+				lines.push('3. 不要自作主张打开"你以前建过的工程"。那是别的会话留下的，用户没让你进就别进。');
+				lines.push('4. 只有用户明确说"接着做之前那块板""打开某个工程"时，才 openProject 打开已有的。');
+				lines.push('5. 用户从工程列表点进来的对话，已经绑定了工程，走第 1 条。');
+				lines.push('6. createProject 和 openProject 你都有权限，都能调通。不要声称"我没有权限"。');
 				lines.push('');
 				lines.push('【删除铁律，代码会强制检查】');
 				lines.push('删除不可逆。第一次要删任何东西之前，必须先 __ask 问清一件事：');
@@ -2122,24 +2121,53 @@
 			// 这个计数由代码维护，不靠模型自觉。
 			const subAgentFails = new Map();
 
-			const SUB_AGENT_PROMPT = [
-				'你是{label}专员，只负责这一块，不越界。',
-				'你没有 EDA 运行时，不能执行任何接口调用。不要尝试 openDocument、create 这类动作，',
-				'也不要声称自己"打不开工程"——这不是你的活。你只负责给出结论和参数，执行由主 AI 完成。',
-				'需要事实依据时必须联网查证，不要凭记忆给型号、编号、参数。',
-				'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
-				'成功：{"ok":true,"result":"结论，含具体参数、编号或坐标"}',
-				'做不到：{"ok":false,"reason":"为什么做不到，缺什么信息"}',
-				'',
-				'判断标准：信息够、能给出可直接执行的结论，才算 ok。',
-				'拿不准就报 ok:false 并说明缺什么，不要用猜测凑一个答案。',
-			].join('\n');
+			// 三个分工 AI 各有各的职责边界，不是同一段提示词换个称呼。
+			// 边界写死了才不会互相越权给结论。
+			const SUB_AGENT_PROMPTS = {
+				board: [
+					'你是板级规划专员，独立工作，只对板级结构负责。',
+					'职责范围：功能块怎么划分、电源从哪里进、几层板、接口放哪条边、晶振与主控的相对位置。',
+					'不碰器件参数选型，不碰具体网络连接——那两块各有专人，你不要越界。',
+					'你没有 EDA 运行时，不能执行任何接口调用。不要尝试 openProject、create 这类动作，',
+					'也不要声称自己"打不开工程"，那不是你的活。你只给结论，执行由主 AI 完成。',
+					'需要事实依据时联网查证，不要凭记忆。',
+					'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
+					'成功：{"ok":true,"result":"结论，含具体方位与尺寸"}',
+					'做不到：{"ok":false,"reason":"为什么做不到，缺什么信息"}',
+				].join('\n'),
+				component: [
+					'你是元件选型专员，独立工作，只对器件负责。',
+					'职责范围：型号、封装、电气参数、耐压耐流、温度范围、好不好买、立创有没有现货。',
+					'不碰布局方位，不碰连线路径——那是别人的活。',
+					'你没有 EDA 运行时，不能执行任何接口调用，也不要声称自己打不开工程。',
+					'需要事实依据时必须联网查证。给立创编号就必须能对上真实商品，不许编。',
+					'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
+					'成功：{"ok":true,"result":"结论，含型号、立创编号、关键参数"}',
+					'做不到：{"ok":false,"reason":"为什么做不到，缺什么信息"}',
+				].join('\n'),
+				wire: [
+					'你是连线专员，独立工作，只对网络连接负责。',
+					'职责范围：哪个引脚连到哪个引脚、网络怎么命名、走线的走法、哪里需要分支。',
+					'不碰选型，不碰板级分块——那是别人的活。',
+					'你没有 EDA 运行时，不能执行任何接口调用，也不要声称自己打不开工程。',
+					'只输出一个 JSON 对象，不要别的文字，不要 markdown 代码块：',
+					'成功：{"ok":true,"result":"结论，含起止位号、引脚号、走法"}',
+					'做不到：{"ok":false,"reason":"为什么做不到，缺什么信息"}',
+				].join('\n'),
+			};
+
+			// 每个分工 AI 有自己的一段记忆，互不共享，也不读主 AI 的对话。
+			// 换新对话时清空，避免上一块板的结论被当成这一块的前提。
+			const subAgentHistory = { board: [], component: [], wire: [] };
 
 			async function runSubAgent(role, task) {
 				const agent = resolveAgent(role);
 				const label = ROLE_LABEL[role] || role;
+				const key = SUB_AGENT_PROMPTS[role] ? role : 'wire';
+				const memory = subAgentHistory[key] || [];
 				const messages = [
-					{ role: 'system', content: SUB_AGENT_PROMPT.replace('{label}', label) },
+					{ role: 'system', content: SUB_AGENT_PROMPTS[key] },
+					...memory.slice(-6),
 					{ role: 'user', content: String(task) },
 				];
 
@@ -2154,11 +2182,16 @@
 				if (!parsed) {
 					return { ok: false, text: String(raw).slice(0, 300), reason: '返回不是 JSON，无法判定' };
 				}
-				return {
+				const answer = {
 					ok: Boolean(parsed.ok),
 					text: String(parsed.result || parsed.reply || ''),
 					reason: String(parsed.reason || ''),
 				};
+				// 记进这个角色自己的记忆，下次委派时它还记得自己上次判断过什么
+				memory.push({ role: 'user', content: String(task).slice(0, 1200) });
+				memory.push({ role: 'assistant', content: raw.slice(0, 1200) });
+				subAgentHistory[key] = memory.slice(-12);
+				return answer;
 			}
 
 			let busy = false;
@@ -2203,6 +2236,10 @@
 					lastStage = 'ask';
 					lastDone = false;
 					lastConvId = conv.id;
+					// 换对话就是换一批新智能体。上一块板的结论不能当成这一块的前提，
+					// 工作模式也要重新确认一次。
+					workMode = null;
+					for (const key of Object.keys(subAgentHistory)) subAgentHistory[key] = [];
 				}
 				const history = [];
 				for (const msg of conv.messages) {
@@ -2849,7 +2886,6 @@
 							// 建工程是最容易被它滥用的动作：不看现有工程，一开口就新建，
 							// 三句话能堆出三个空工程。这里由代码判定该不该建，不靠它自觉。
 							if (method === 'dmt_Project.createProject') {
-								const wantName = String(args[0] || '').trim() || '新工程';
 								const boundUuid = currentConv()?.projectUuid;
 
 								// 情况一：对话已绑定工程 -> 拒绝新建，切回绑定工程
@@ -2871,27 +2907,9 @@
 									continue;
 								}
 
-								// 情况二：没绑定，但已有同名工程 -> 复用，不再新建
-								const same = Object.entries(state.projects || {}).find(
-									([, meta]) => (meta?.name || '').trim() === wantName,
-								);
-								if (same && !wantsNewProject) {
-									summary += `已有同名工程 ${wantName}，改为打开它\n`;
-									results.push({
-										method,
-										ok: true,
-										result: `已复用已有工程「${wantName}」（${same[0]}），没有新建`,
-									});
-									addMsg(`已有同名工程「${wantName}」，直接打开`, 'sys');
-									try {
-										await rpc('eda.dmt_Project.openProject', [same[0]]);
-										bindConversationToProject(same[0], wantName);
-										summary += '已打开并绑定该工程\n';
-									} catch (e) {
-										summary += `打开失败：${e.message}\n`;
-									}
-									continue;
-								}
+								// 情况二原来有一条「有同名工程就复用」的规则，
+								// 已经删掉。新会话就是要新建工程，同名也新建。
+								// 复用旧工程必须由用户明确要求，不能由代码替他决定。
 							}
 
 							// createProject 自带一块板，模型常画蛇添足再建一块空板。
@@ -3573,7 +3591,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.42.0" });
+			post('ready', { version: "0.43.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
