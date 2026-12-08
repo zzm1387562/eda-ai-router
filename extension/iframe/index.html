@@ -888,6 +888,39 @@
 				});
 			}
 
+			// 移动和删除同样不在 eda 命名空间里，走主线程专用通道
+			function componentOp(type, payload) {
+				return new Promise((resolve, reject) => {
+					if (window.parent === window) {
+						reject(new Error('不在 EDA 内运行'));
+						return;
+					}
+					const id = `c${++rpcSeq}`;
+					pendingRpc.set(id, { resolve, reject });
+					window.parent.postMessage({ source: 'eda-ai-router', type, payload: { id, ...payload } }, '*');
+					setTimeout(() => {
+						if (pendingRpc.has(id)) {
+							pendingRpc.delete(id);
+							reject(new Error(`${type} 超时`));
+						}
+					}, 20000);
+				});
+			}
+
+			// 用户和模型都按位号说事（"把 C1 挪左边"），所以要先把位号翻成 id
+			async function resolveRefs(refs) {
+				const snapshot = await observeBoard();
+				const list = snapshot.components || [];
+				const found = [];
+				const missing = [];
+				for (const ref of refs) {
+					const hit = list.find((c) => String(c.designator) === String(ref));
+					if (hit) found.push({ ref: String(ref), id: hit.id });
+					else missing.push(String(ref));
+				}
+				return { found, missing };
+			}
+
 			function makeEdaProxy(path) {
 				return new Proxy(function () {}, {
 					get(_, prop) {
@@ -1386,6 +1419,9 @@
 				'  【优先用这个】十个器件走这一条，只花一轮思考时间；一个一个调要多花十轮，慢十倍。',
 				'  只有"放一个看看再决定下一个"的场合才用 __place。',
 				'  两个动作都会自动打位号，不要直接用 sch_PrimitiveComponent.create——那条路出来全是 U?。',
+				'__move -> [{"items":[{"ref":"C1","x":300,"y":200}]}]  按位号挪位置，一次可以挪多个。',
+				'__delete -> [{"refs":["C1","C2"]}]  按位号删除器件。删完相关走线会一起没。',
+				'  用户说"往中间放""挪一下""删掉那个电容"，就用这两个，不要说自己做不到。',
 				'',
 				'【你的总局职责】',
 				'动手前先 __observe 看现状，不要在不知道画到哪的情况下瞎调接口。',
@@ -1865,6 +1901,78 @@
 								} catch (error) {
 									results.push({ method, ok: false, error: error.message });
 									summary += `批量放置失败：${error.message}\n`;
+								}
+								continue;
+							}
+
+							// 移动：按位号说事，代码负责翻成 id
+							if (method === '__move') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const items = Array.isArray(spec.items) ? spec.items : [];
+								if (items.length === 0) {
+									results.push({ method, ok: false, error: '没有给出要移动的器件' });
+									continue;
+								}
+
+								setStatus(`正在移动 ${items.length} 个器件…`);
+								try {
+									const { found, missing } = await resolveRefs(items.map((i) => i.ref));
+									const moves = [];
+									for (const item of items) {
+										const hit = found.find((f) => f.ref === String(item.ref));
+										if (hit) {
+											moves.push({ id: hit.id, x: Number(item.x ?? 0), y: Number(item.y ?? 0) });
+										}
+									}
+									if (moves.length === 0) {
+										throw new Error(`找不到这些器件：${missing.join('、')}`);
+									}
+									await componentOp('move', { moves });
+									await wait(120);
+									const line = moves
+										.map((m) => {
+											const hit = found.find((f) => f.id === m.id);
+											return `${hit ? hit.ref : m.id}→(${m.x},${m.y})`;
+										})
+										.join('，');
+									results.push({ method, ok: true, result: `移动 ${moves.length} 个：${line}` });
+									summary += `移动完成：${line}\n`;
+									addMsg(`已移动 ${moves.length} 个器件`, 'sys');
+									if (missing.length) summary += `这些位号没找到：${missing.join('、')}\n`;
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `移动失败：${error.message}\n`;
+									addMsg(`移动失败：${error.message}`, 'sys err');
+								}
+								continue;
+							}
+
+							// 删除：同样按位号
+							if (method === '__delete') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const refs = Array.isArray(spec.refs) ? spec.refs : [];
+								if (refs.length === 0) {
+									results.push({ method, ok: false, error: '没有给出要删除的位号' });
+									continue;
+								}
+
+								setStatus(`正在删除 ${refs.length} 个器件…`);
+								try {
+									const { found, missing } = await resolveRefs(refs);
+									if (found.length === 0) {
+										throw new Error(`找不到这些位号：${missing.join('、')}`);
+									}
+									await componentOp('delete-component', { ids: found.map((f) => f.id) });
+									await wait(120);
+									const names = found.map((f) => f.ref).join('、');
+									results.push({ method, ok: true, result: `删除 ${names}` });
+									summary += `删除了 ${names}\n`;
+									addMsg(`已删除 ${names}`, 'sys');
+									if (missing.length) summary += `这些位号没找到：${missing.join('、')}\n`;
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `删除失败：${error.message}\n`;
+									addMsg(`删除失败：${error.message}`, 'sys err');
 								}
 								continue;
 							}
@@ -2577,7 +2685,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.32.0" });
+			post('ready', { version: "0.33.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',

@@ -3,7 +3,7 @@
 	"uuid": "6f9852cc07e64c5098e663e711afbd7a",
 	"displayName": "AI 布线助手",
 	"description": "让 AI 参与布线规划：读取网表、生成走线计划、按优先级协商后落地到画布。",
-	"version": "0.32.0",
+	"version": "0.33.0",
 	"publisher": "zzm1387562",
 	"engines": {
 		"eda": "^3.2.0"

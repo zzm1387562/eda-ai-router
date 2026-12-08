@@ -109,6 +109,16 @@ function onPanelMessage(event: MessageEvent): void {
 			void handleDesignator(req, replyTo);
 			break;
 		}
+		case 'move': {
+			const req = message.payload as { id?: string; moves?: Array<{ id: string; x: number; y: number }> };
+			void handleComponentOp(req, replyTo, 'move');
+			break;
+		}
+		case 'delete-component': {
+			const req = message.payload as { id?: string; ids?: string[] };
+			void handleComponentOp(req, replyTo, 'delete');
+			break;
+		}
 		case 'diag': {
 			const req = message.payload as { id?: string };
 			replyTo?.postMessage(
@@ -130,6 +140,25 @@ function onPanelMessage(event: MessageEvent): void {
 		}
 		default:
 			break;
+	}
+}
+
+async function handleComponentOp(
+	req: { id?: string; moves?: Array<{ id: string; x: number; y: number }>; ids?: string[] },
+	replyTo: Window | null,
+	op: 'move' | 'delete',
+): Promise<void> {
+	const id = String(req.id ?? '');
+	if (!id) return;
+	const started = Date.now();
+	const send = (payload: Record<string, unknown>) => {
+		replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-result', payload }, '*');
+	};
+	try {
+		const data = op === 'move' ? await applyMoves(req.moves ?? []) : await removeComponents(req.ids ?? []);
+		send({ id, ok: true, data, ms: Date.now() - started });
+	} catch (error) {
+		send({ id, ok: false, data: String(error), ms: Date.now() - started });
 	}
 }
 
@@ -254,6 +283,23 @@ const COMMANDS: Record<string, Command> = {
 			Array.isArray(args.designators) ? args.designators.map(String) : [],
 		),
 
+	// 移动与删除。移动同样是实例方法，必须封装。
+	'move-component': async (args) =>
+		applyMoves(
+			Array.isArray(args.moves)
+				? (args.moves as Array<{ id?: string; x?: number; y?: number }>).map((m) => ({
+						id: String(m.id ?? ''),
+						x: Number(m.x ?? 0),
+						y: Number(m.y ?? 0),
+					}))
+				: [],
+		),
+
+	'delete-component': async (args) =>
+		removeComponents(
+			Array.isArray(args.ids) ? (args.ids as unknown[]).map((v) => String(v)) : [],
+		),
+
 	// 自检：确认命令表本身可用，不依赖任何文档状态
 	'ping': async () => ({
 		ok: true,
@@ -277,6 +323,48 @@ const COMMANDS: Record<string, Command> = {
 	// methods: 列出一个对象上所有可调用的方法名，用来发现能力
 	'methods': async (args) => listMethods(String(args.path ?? 'eda')),
 };
+
+async function applyMoves(
+	moves: Array<{ id: string; x: number; y: number }>,
+): Promise<Array<Record<string, unknown>>> {
+	const valid = moves.filter((m) => m.id);
+	if (valid.length === 0) throw new Error('没有给出要移动的器件 id');
+
+	const ids = valid.map((m) => m.id);
+	const prims = await eda.sch_PrimitiveComponent.get(ids);
+	const list = Array.isArray(prims) ? prims : [prims];
+	const done: Array<Record<string, unknown>> = [];
+
+	for (let i = 0; i < valid.length; i += 1) {
+		const primitive = list[i] as unknown as Record<string, unknown> | undefined;
+		if (!primitive) continue;
+		const editable =
+			typeof primitive.toAsync === 'function'
+				? (primitive.toAsync as () => Record<string, unknown>)()
+				: primitive;
+		if (
+			typeof editable.setState_X !== 'function' ||
+			typeof editable.setState_Y !== 'function' ||
+			typeof editable.done !== 'function'
+		) {
+			throw new Error('这个图元不支持移动');
+		}
+		(editable.setState_X as (v: number) => void)(valid[i].x);
+		(editable.setState_Y as (v: number) => void)(valid[i].y);
+		await (editable.done as () => Promise<unknown>)();
+		done.push({ id: valid[i].id, x: valid[i].x, y: valid[i].y });
+	}
+
+	return done;
+}
+
+async function removeComponents(ids: string[]): Promise<{ deleted: number }> {
+	const valid = ids.filter(Boolean);
+	if (valid.length === 0) throw new Error('没有给出要删除的器件 id');
+	const ok = await eda.sch_PrimitiveComponent.delete(valid);
+	if (!ok) throw new Error('删除接口返回失败');
+	return { deleted: valid.length };
+}
 
 async function applyDesignators(ids: string[], labels: string[]): Promise<Array<Record<string, unknown>>> {
 	if (ids.length === 0 || ids.length !== labels.length) {
