@@ -625,10 +625,24 @@
 			if (!state.projects || typeof state.projects !== 'object') state.projects = {};
 
 			function saveConfig() {
-				localStorage.setItem(CFG_KEY, JSON.stringify(config));
+				try {
+					localStorage.setItem(CFG_KEY, JSON.stringify(config));
+				} catch {
+					// 配额满时静默失败，不阻断正在进行的操作
+				}
 			}
 			function saveState() {
-				localStorage.setItem(STATE_KEY, JSON.stringify(state));
+				try {
+					localStorage.setItem(STATE_KEY, JSON.stringify(state));
+				} catch {
+					// 写不下就裁到最近 20 个会话再试一次，还失败就放弃，不影响当前对话
+					try {
+						state.conversations = state.conversations.slice(-20);
+						localStorage.setItem(STATE_KEY, JSON.stringify(state));
+					} catch {
+						/* 放弃持久化 */
+					}
+				}
 			}
 
 			/* ---- eda 代理 ---- */
@@ -644,7 +658,9 @@
 					const id = `r${++rpcSeq}`;
 					pendingRpc.set(id, { resolve, reject });
 					window.parent.postMessage(
-						{ source: 'eda-ai-router', type: 'rpc', payload: { id, method: path.replace(/^eda\./, ''), args } },
+						// 路径必须带 eda. 前缀：主线程反射层只放行 eda 命名空间。
+						// 以前这里剥掉前缀，导致面板每一条调用都死在 resolveOwner。
+						{ source: 'eda-ai-router', type: 'rpc', payload: { id, method: path, args } },
 						'*',
 					);
 					setTimeout(() => {
@@ -1056,25 +1072,34 @@
 				return `${base.replace(/\/$/, '')}/chat/completions`;
 			}
 
+			// 「停止」要能真中断请求，靠 looping 标志只是不再发下一轮
+			let currentAbort = null;
+
 			async function callModel(messages) {
-				const response = await fetch(apiUrl(), {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
-					body: JSON.stringify({
-						model: config.model || 'deepseek-chat',
-						messages,
-						temperature: 0.3,
-						stream: false,
-					}),
-				});
-				if (!response.ok) {
-					const detail = await response.text();
-					throw new Error(`HTTP ${response.status}：${detail.slice(0, 200)}`);
+				currentAbort = new AbortController();
+				try {
+					const response = await fetch(apiUrl(), {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+						body: JSON.stringify({
+							model: config.model || 'deepseek-chat',
+							messages,
+							temperature: 0.3,
+							stream: false,
+						}),
+						signal: currentAbort.signal,
+					});
+					if (!response.ok) {
+						const detail = await response.text();
+						throw new Error(`HTTP ${response.status}：${detail.slice(0, 200)}`);
+					}
+					const data = await response.json();
+					const content = data?.choices?.[0]?.message?.content;
+					if (!content) throw new Error('模型没有返回内容');
+					return content;
+				} finally {
+					currentAbort = null;
 				}
-				const data = await response.json();
-				const content = data?.choices?.[0]?.message?.content;
-				if (!content) throw new Error('模型没有返回内容');
-				return content;
 			}
 
 			function parseModelJson(raw) {
@@ -1086,10 +1111,40 @@
 				return JSON.parse(text.slice(start, end + 1));
 			}
 
+			// 硬截断会把 JSON 切成半个，模型拿到残缺片段就会编 uuid。
+			// 改成只保留关键字段，结构化压缩。
+			function compact(value) {
+				if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+				const keep = [
+					'uuid',
+					'libraryUuid',
+					'name',
+					'friendlyName',
+					'supplierId',
+					'itemType',
+					'designator',
+					'x',
+					'y',
+					'net',
+					'documentType',
+				];
+				const out = {};
+				for (const key of keep) {
+					if (key in value) out[key] = value[key];
+				}
+				return Object.keys(out).length > 0 ? out : value;
+			}
+
 			function brief(value) {
-				const text = JSON.stringify(value);
-				if (text === undefined) return 'undefined';
-				return text.length > 600 ? `${text.slice(0, 600)}...(截断)` : text;
+				if (value === undefined) return 'undefined';
+				if (value === null) return 'null';
+				if (Array.isArray(value)) {
+					const head = value.slice(0, 10).map(compact);
+					const more = value.length > 10 ? `，共 ${value.length} 项，只列前 10` : '';
+					return `${JSON.stringify(head)}${more}`;
+				}
+				const text = JSON.stringify(compact(value));
+				return text.length > 800 ? `${text.slice(0, 800)}` : text;
 			}
 
 			let busy = false;
@@ -1391,7 +1446,8 @@
 			$('loopBtn').addEventListener('click', () => {
 				if (looping) {
 					looping = false;
-					addMsg('已请求停止，当前这一轮跑完就收手', 'sys');
+					currentAbort?.abort();
+					addMsg('已请求停止，正在中断当前请求', 'sys');
 					return;
 				}
 				const text = $('input').value.trim();
@@ -1463,7 +1519,7 @@
 			setConnected(false);
 			if (state.conversations.length === 0) newConversation();
 			else renderChat();
-			post('ready', { version: "0.13.0" });
+			post('ready', { version: "0.14.0" });
 			setTimeout(() => post('diag', { id: 'boot' }), 400);
 		</script>
 	</body>
