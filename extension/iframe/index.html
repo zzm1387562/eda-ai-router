@@ -1508,6 +1508,7 @@
 				'  你自己填的坐标几乎一定歪，因为你不掌握网格和器件尺寸。只有用户明确要求某颗器件去某个位置时才写 x/y。',
 				'  只有"放一个看看再决定下一个"的场合才用 __place。',
 				'  keyword 用型号或规格词（如 "STM32F103C8T6"、"100nF 0603"、"AMS1117-3.3"），',
+				'  也可以直接给立创编号（如 "C8734"）——按编号精确取件，不经过模糊搜索，最可靠。',
 				'  不要用"滤波电容""主控芯片"这种中文描述——那样搜出来的多是命名混乱的库器件，画布上会显示成乱码。',
 				'  两个动作都会自动打位号，不要直接用 sch_PrimitiveComponent.create——那条路出来全是 U?。',
 				'__move -> [{"items":[{"ref":"C1","x":300,"y":200}]}]  按位号挪位置，一次可以挪多个。',
@@ -1872,21 +1873,80 @@
 				});
 				if (pool.length === 0) return null;
 
-				const key = String(keyword || '').toLowerCase().slice(0, 6);
+				// 按空格和斜杠切成词，逐词命中率加分。
+				// 之前取前 6 个字符当匹配词，空格被截进去，导致 "100nF 0603"
+				// 匹配不到 "100nF/0603/50V"，反而选中了一个 CBB 电容。
+				const tokens = String(keyword || '')
+					.trim()
+					.toLowerCase()
+					.split(/[\s/]+/)
+					.filter((t) => t.length >= 2);
 				const scored = pool.map((d) => {
 					const name = String(d.name || '');
+					const lower = name.toLowerCase();
 					const supplier = String(d.supplierId || '');
 					let score = 0;
 					// C 开头是立创商城编号，这类器件命名规范，不会有乱码
 					if (/^C\d+$/i.test(supplier)) score += 6;
 					// 纯可打印 ASCII 不会因为字库缺字变成方块
 					if (/^[\x20-\x7E]+$/.test(name)) score += 3;
-					if (key && name.toLowerCase().includes(key)) score += 2;
-					if (d.footprint) score += 1;
+					if (tokens.length > 0) {
+						let hit = 0;
+						for (const token of tokens) if (lower.includes(token)) hit += 1;
+						score += Math.round((hit / tokens.length) * 4);
+					}
+					if (d.footprint || d.footprintUuid) score += 1;
 					return { d, score };
 				});
 				scored.sort((a, b) => b.score - a.score);
 				return scored[0].d;
+			}
+
+			// 真正的搜索链路：先在元件符号里搜，挑出最有希望的一条，
+			// 拿到它的立创编号后再按编号精确取件。
+			// 按编号取回来的器件来自商城库，名字规范，不会出现乱码。
+			async function searchBestDevice(keyword) {
+				const key = String(keyword || '').trim();
+				let list = [];
+				try {
+					// 实测：多传 null 当 libraryUuid / classification 会让内部取 lists 时炸掉，
+					// 所以只给关键词。库列表接口在当前环境返回空，也拿不到 uuid 去过滤。
+					const raw = await rpc('eda.lib_Device.search', [key]);
+					list = Array.isArray(raw) ? raw : [];
+				} catch {
+					list = [];
+				}
+
+				const best = pickDevice(list, key);
+				const code = best ? String(best.supplierId || '').trim() : '';
+
+				// 一、从搜索结果里捡到 C 号，按编号重取一次
+				if (/^C\d+$/i.test(code)) {
+					try {
+						const exact = await rpc('eda.lib_Device.getByLcscIds', [code]);
+						const first = Array.isArray(exact) ? exact[0] : exact;
+						if (first && first.uuid && first.libraryUuid) {
+							return { device: first, seen: list.length };
+						}
+					} catch {
+						/* 取不到就用搜索项，别断链 */
+					}
+				}
+
+				// 二、关键词本身就是 C 号（模型直接点名要某颗料）
+				if (!best && /^C\d+$/i.test(key)) {
+					try {
+						const exact = await rpc('eda.lib_Device.getByLcscIds', [key]);
+						const first = Array.isArray(exact) ? exact[0] : exact;
+						if (first && first.uuid && first.libraryUuid) {
+							return { device: first, seen: list.length };
+						}
+					} catch {
+						/* 同上 */
+					}
+				}
+
+				return { device: best, seen: list.length };
 			}
 
 			// 放完立刻读回。名字是乱码、空的、或者是问号，就地删掉并报错。
@@ -2300,14 +2360,16 @@
 									const searched = await Promise.all(
 										items.map(async (item, index) => {
 											try {
-												const found = await rpc('eda.lib_Device.search', [String(item.keyword || '')]);
-												const list = Array.isArray(found) ? found : [];
-												const device = pickDevice(list, item.keyword);
+												const hit = await searchBestDevice(String(item.keyword || ''));
 												return {
 													index,
 													item,
-													device,
-													error: device ? '' : list.length ? '结果全是乱码器件，已拒绝' : '搜不到',
+													device: hit.device,
+													error: hit.device
+														? ''
+														: hit.seen
+															? '结果全是乱码或不匹配的器件，已拒绝'
+															: '搜不到',
 												};
 											} catch (error) {
 												return { index, item, device: null, error: error.message };
@@ -2465,11 +2527,15 @@
 									const ready = await ensureSchematicOpen();
 									if (!ready) throw new Error('原理图页没打开');
 
-									const found = await rpc('eda.lib_Device.search', [keyword]);
-									const list = Array.isArray(found) ? found : [];
-									if (list.length === 0) throw new Error(`搜不到「${keyword}」`);
-									const dev = pickDevice(list, keyword);
-									if (!dev) throw new Error(`「${keyword}」的结果全是乱码器件，已拒绝`);
+									const hit = await searchBestDevice(keyword);
+									if (!hit.device) {
+										throw new Error(
+											hit.seen
+												? `「${keyword}」的结果全是乱码或不匹配的器件，已拒绝`
+												: `搜不到「${keyword}」`,
+										);
+									}
+									const dev = hit.device;
 
 									const prim = await rpc('eda.sch_PrimitiveComponent.create', [
 										{ libraryUuid: dev.libraryUuid, uuid: dev.uuid },
@@ -3245,7 +3311,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.39.1" });
+			post('ready', { version: "0.40.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
