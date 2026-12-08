@@ -609,6 +609,34 @@
 					<p class="hint" id="libHint">选择自定义后，会列出你 EDA 里已安装的库。</p>
 				</div>
 				<div class="group">
+					<div class="group-title">多 AI 编排</div>
+					<p class="hint" style="margin:0 0 6px">
+						主 AI 负责跟你对话并拆任务；分工 AI 各管一段活，可选不同模型。留「继承」就用主 AI 那套。
+					</p>
+					<select id="agentBoard">
+						<option value="inherit">板级 AI：继承主 AI</option>
+						<option value="deepseek-flash">板级 AI：deepseek-flash</option>
+						<option value="deepseek-v4-pro">板级 AI：deepseek-v4-pro</option>
+						<option value="gpt-4o">板级 AI：gpt-4o</option>
+						<option value="gpt-4o-mini">板级 AI：gpt-4o-mini</option>
+					</select>
+					<select id="agentComponent">
+						<option value="inherit">元件 AI：继承主 AI</option>
+						<option value="deepseek-flash">元件 AI：deepseek-flash</option>
+						<option value="deepseek-v4-pro">元件 AI：deepseek-v4-pro</option>
+						<option value="gpt-4o">元件 AI：gpt-4o</option>
+						<option value="gpt-4o-mini">元件 AI：gpt-4o-mini</option>
+					</select>
+					<select id="agentWire">
+						<option value="inherit">连线 AI：继承主 AI</option>
+						<option value="deepseek-flash">连线 AI：deepseek-flash</option>
+						<option value="deepseek-v4-pro">连线 AI：deepseek-v4-pro</option>
+						<option value="gpt-4o">连线 AI：gpt-4o</option>
+						<option value="gpt-4o-mini">连线 AI：gpt-4o-mini</option>
+					</select>
+					<input type="password" id="openaiKey" placeholder="OpenAI Key（选了 gpt 才需要）" autocomplete="off" />
+				</div>
+				<div class="group">
 					<div class="group-title">方案核实</div>
 					<div class="slider-head">
 						<span>点「核实」时联网查证的轮数</span>
@@ -682,6 +710,8 @@
 				baseUrl: '',
 				strength: 50,
 				reviewRounds: 3,
+				agents: { board: 'inherit', component: 'inherit', wire: 'inherit' },
+				openaiKey: '',
 				libMode: 'official',
 				libUuids: [],
 			};
@@ -1239,6 +1269,12 @@
 				'sch_PrimitiveComponent.create -> [{libraryUuid,uuid}, x, y, "", 0, false, true, true]',
 				'sch_PrimitiveComponent.getAllPrimitiveId -> []',
 				'',
+				'内建动作（不落到 eda 接口，由面板处理，你可以随时用）：',
+				'__observe -> []  读取当前画布：有哪些器件、各在哪、几个引脚、几条线。想掌握现状时先调它。',
+				'__delegate -> ["wire","任务描述"]  把一块具体的活交给分工 AI，role 可选 board / component / wire。',
+				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
+				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
+				'',
 				'坐标单位：原理图 1 单位 = 0.01 英寸 = 0.254mm。A4 页面约 1170x825 单位，中心在 585,412。',
 				'多个器件按网格排布，间距至少 100 单位。',
 				'',
@@ -1260,8 +1296,31 @@
 				'用户看着屏幕等结果，he 要的是"在干什么"，不是一篇报告。',
 			].join('\n');
 
-			function apiUrl() {
-				const base = (config.baseUrl || '').trim() || 'https://api.deepseek.com';
+			// 按角色解析出实际要用的模型与密钥。
+			// 「继承」就回落到主 AI 那套，避免每个角色都填一遍。
+			function resolveAgent(role) {
+				const main = {
+					provider: config.provider,
+					model: config.model,
+					apiKey: config.apiKey,
+					baseUrl: config.baseUrl,
+				};
+				if (!role || role === 'main') return main;
+
+				const picked = config.agents?.[role] || 'inherit';
+				if (picked === 'inherit') return main;
+
+				const isOpenAI = picked.startsWith('gpt');
+				return {
+					provider: isOpenAI ? 'openai' : 'deepseek',
+					model: picked,
+					apiKey: isOpenAI ? config.openaiKey || '' : config.apiKey,
+					baseUrl: isOpenAI ? 'https://api.openai.com' : config.baseUrl,
+				};
+			}
+
+			function apiUrlFor(agent) {
+				const base = (agent.baseUrl || '').trim() || 'https://api.deepseek.com';
 				if (base.includes('/chat/completions')) return base;
 				return `${base.replace(/\/$/, '')}/chat/completions`;
 			}
@@ -1270,22 +1329,32 @@
 			let currentAbort = null;
 
 			async function callModel(messages, options = {}) {
+				const agent = options.agent || resolveAgent(options.role || 'main');
+				if (!agent.apiKey) {
+					throw new Error(`${agent.provider} 这条没有配密钥，去设置里补`);
+				}
+				// 只有 DeepSeek 认 thinking 参数，OpenAI 那套不传
 				const useThinking =
-					options.thinking === undefined ? Boolean(config.thinking) : Boolean(options.thinking);
+					agent.provider === 'deepseek'
+						? options.thinking === undefined
+							? Boolean(config.thinking)
+							: Boolean(options.thinking)
+						: false;
+
 				currentAbort = new AbortController();
 				try {
-					const response = await fetch(apiUrl(), {
+					const response = await fetch(apiUrlFor(agent), {
 						method: 'POST',
-						headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+						headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${agent.apiKey}` },
 						body: JSON.stringify({
-							model: options.model || config.model || 'deepseek-flash',
+							model: options.model || agent.model || 'deepseek-flash',
 							messages,
 							temperature: options.temperature ?? 0.3,
 							stream: false,
 							// V4 把「是否思考」收进参数，不再靠两个模型名区分
 							...(useThinking ? { thinking: { type: 'enabled' } } : {}),
-							// 声明 deepseek_web_search 后，模型会自己决定何时联网
-							...(options.tools ? { tools: options.tools } : {}),
+							// 只有 DeepSeek 有 deepseek_web_search，别的厂商不认这个字段
+							...(options.tools && agent.provider === 'deepseek' ? { tools: options.tools } : {}),
 						}),
 						signal: currentAbort.signal,
 					});
@@ -1352,6 +1421,61 @@
 				}
 				const text = JSON.stringify(compact(value));
 				return text.length > 800 ? `${text.slice(0, 800)}` : text;
+			}
+
+			/* ---- 内建能力：观察画布、委派给分工 AI ---- */
+			// 这两个不落到 eda 接口上，由面板自己处理。
+			// 主 AI 想"看一眼现在画到哪了"或者"让连线专员算"，就用它们。
+			async function observeBoard() {
+				const doc = await rpc('eda.dmt_SelectControl.getCurrentDocumentInfo', []);
+				if (!doc || typeof doc !== 'object' || !doc.uuid) {
+					return { document: '当前没有打开的文档' };
+				}
+
+				const compIds = await rpc('eda.sch_PrimitiveComponent.getAllPrimitiveId', []).catch(() => []);
+				const parts = [];
+				for (const id of (Array.isArray(compIds) ? compIds : []).slice(0, 24)) {
+					try {
+						const raw = await rpc('eda.sch_PrimitiveComponent.get', [[id]]);
+						const item = Array.isArray(raw) ? raw[0] : raw;
+						if (!item || item.componentType !== 'part') continue;
+						const pins = await rpc('eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId', [id]).catch(
+							() => [],
+						);
+						parts.push({
+							id,
+							designator: item.designator,
+							name: item.name,
+							at: [item.x, item.y],
+							pinCount: Array.isArray(pins) ? pins.length : 0,
+						});
+					} catch {
+						/* 单个器件读失败不影响整体快照 */
+					}
+				}
+
+				const wireIds = await rpc('eda.sch_PrimitiveWire.getAllPrimitiveId', []).catch(() => []);
+				return {
+					document: doc.uuid,
+					componentCount: parts.length,
+					components: parts,
+					wireCount: Array.isArray(wireIds) ? wireIds.length : 0,
+				};
+			}
+
+			const ROLE_LABEL = { board: '板级', component: '元件', wire: '连线' };
+
+			async function runSubAgent(role, task) {
+				const agent = resolveAgent(role);
+				const label = ROLE_LABEL[role] || role;
+				const messages = [
+					{
+						role: 'system',
+						content: `你是${label}专员，只负责这一块，不要越界。回答具体、简短，给参数和结论，不要寒暄。如果任务需要的信息不够，直接说缺什么。`,
+					},
+					{ role: 'user', content: String(task) },
+				];
+				return await callModel(messages, { agent, temperature: 0.2 });
 			}
 
 			let busy = false;
@@ -1425,6 +1549,36 @@
 							// 只认一个的话它会静默传空数组，动作看起来执行了其实没参数
 							const rawArgs = action.args ?? action.params ?? action.arguments;
 							const args = Array.isArray(rawArgs) ? rawArgs : [];
+							// 内建动作先处理，不往 eda 接口上打
+							if (method === '__observe') {
+								setStatus('正在读取画布…');
+								try {
+									const snapshot = await observeBoard();
+									results.push({ method, ok: true, result: brief(snapshot) });
+									summary += `画布快照：${brief(snapshot)}\n`;
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `观察失败：${error.message}\n`;
+								}
+								continue;
+							}
+
+							if (method === '__delegate') {
+								const role = String(args[0] || 'wire');
+								const task = String(args[1] || '');
+								const label = ROLE_LABEL[role] || role;
+								setStatus(`${label} AI 处理中…`);
+								try {
+									const answer = await runSubAgent(role, task);
+									results.push({ method, ok: true, role, result: brief(answer) });
+									summary += `${label} AI 返回：${String(answer).slice(0, 300)}\n`;
+								} catch (error) {
+									results.push({ method, ok: false, role, error: error.message });
+									summary += `${label} AI 失败：${error.message}\n`;
+								}
+								continue;
+							}
+
 							// createProject 自带一块板，模型常画蛇添足再建一块空板。
 							// 这里直接拦掉，比靠提示词自觉可靠。
 							if (method === 'dmt_Board.createBoard') {
@@ -1721,6 +1875,10 @@
 				$('strengthValue').textContent = config.strength;
 				$('reviewRounds').value = config.reviewRounds;
 				$('reviewRoundsValue').textContent = config.reviewRounds;
+				$('agentBoard').value = config.agents?.board || 'inherit';
+				$('agentComponent').value = config.agents?.component || 'inherit';
+				$('agentWire').value = config.agents?.wire || 'inherit';
+				$('openaiKey').value = config.openaiKey || '';
 				for (const radio of document.querySelectorAll('input[name="libMode"]')) {
 					radio.checked = radio.value === config.libMode;
 				}
@@ -1842,6 +2000,12 @@
 				config.baseUrl = $('baseUrl').value.trim();
 				config.strength = Number($('strength').value);
 				config.reviewRounds = Number($('reviewRounds').value);
+				config.agents = {
+					board: $('agentBoard').value,
+					component: $('agentComponent').value,
+					wire: $('agentWire').value,
+				};
+				config.openaiKey = $('openaiKey').value.trim();
 				const picked = document.querySelector('input[name="libMode"]:checked');
 				config.libMode = picked ? picked.value : 'official';
 				saveConfig();
@@ -1925,7 +2089,7 @@
 			// 每次打开都从新对话开始。先清掉没说过话的空会话，避免越堆越多。
 			state.conversations = state.conversations.filter((c) => c.messages.length > 0);
 			newConversation();
-			post('ready', { version: "0.23.0" });
+			post('ready', { version: "0.24.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
