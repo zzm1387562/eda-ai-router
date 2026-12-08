@@ -1566,10 +1566,11 @@
 				'每个器件都要有唯一位号：U1/U2、C1/C2、R1/R2 分别编号，不许重复，不许留空。',
 				'收尾时给一句话总结：放了几个器件、连了几条线、还有什么没做。',
 				'',
-				'【reply 怎么写】这是硬要求：最多两句话，60 字以内，只讲当前这一步在做什么，或者刚发现了什么要紧的事。',
-				'不要复述历史，不要罗列检查项，不要写「两点提醒请留意」这类长篇，不要重复上一轮说过的话。',
-				'选型细节、参数核对、价格说明这些内容留给 quote 阶段的器件表，不要塞进 reply。',
-				'用户看着屏幕等结果，he 要的是"在干什么"，不是一篇报告。',
+				'【reply 怎么写】说清当前这一步就够。不要复述历史，不要罗列检查项，',
+				'不要写「两点提醒请留意」这类套话，不要重复上一轮说过的话。',
+				'但该给的信息不能砍：选型清单、型号、立创编号、单价、合计、还缺什么，都要完整写出来。',
+				'一行一个器件，不要挤成长段落，也不要为了简短把关键参数省掉。',
+				'你要给的是"在干什么"和"选了什么"，不是一篇报告，也不是一句没有内容的空话。',
 			].join('\n');
 
 			// 按角色解析出实际要用的模型与密钥。
@@ -2298,9 +2299,9 @@
 						}
 						if (parsed.reply) {
 							const text = String(parsed.reply);
-							// 提示词管不住时用界面兜底：屏幕上只留前 140 字，
-							// 完整内容仍进 summary 给下一轮模型看
-							addMsg(text.length > 140 ? `${text.slice(0, 140)}…` : text, 'bot');
+							// 不再截断。选型、报价、参数这些信息一截就废，
+							// 精简靠提示词约束，不靠砍内容。
+							addMsg(text, 'bot');
 							summary += `${text}\n`;
 						}
 						if (parsed.stage) lastStage = String(parsed.stage);
@@ -2996,6 +2997,46 @@
 				chat.scrollTop = chat.scrollHeight;
 			}
 
+			// 报价给完了，界面得有个明确出口。
+			// 不然自主循环一停，用户不知道是在等他确认还是程序死了。
+			function renderStartButton() {
+				const chat = $('chat');
+				for (const old of chat.querySelectorAll('.start-card')) old.remove();
+
+				const card = document.createElement('div');
+				card.className = 'form-card start-card';
+
+				const tip = document.createElement('div');
+				tip.className = 'form-title';
+				tip.textContent = '方案在上面。确认了就开工，想改就直接在下面说。';
+				card.appendChild(tip);
+
+				const row = document.createElement('div');
+				row.style.display = 'flex';
+				row.style.gap = '6px';
+
+				const go = document.createElement('button');
+				go.textContent = '按这个方案开工';
+				go.addEventListener('click', () => {
+					for (const b of card.querySelectorAll('button')) b.disabled = true;
+					addMsg('按这个方案开工', 'user');
+					void runAutonomous('按这个方案开工。进入 build 阶段，开始画原理图。');
+				});
+
+				const tweak = document.createElement('button');
+				tweak.textContent = '先改方案';
+				tweak.addEventListener('click', () => {
+					for (const b of card.querySelectorAll('button')) b.disabled = true;
+					$('input').focus();
+				});
+
+				row.appendChild(go);
+				row.appendChild(tweak);
+				card.appendChild(row);
+				chat.appendChild(card);
+				chat.scrollTop = chat.scrollHeight;
+			}
+
 			/* ---- 替代方案选择卡 ---- */
 			function renderAlternatives(items) {
 				const card = document.createElement('div');
@@ -3241,7 +3282,12 @@
 							addMsg('主 AI 宣布项目已交付，自主运行结束', 'sys');
 							break;
 						}
-						if (lastStage !== 'build') break;
+						// 不是画板阶段就停，但得给个明确的出口。
+						// 否则界面看着像卡死，用户不知道该不该回话。
+						if (lastStage !== 'build') {
+							renderStartButton();
+							break;
+						}
 						await new Promise((resolve) => setTimeout(resolve, 600));
 					}
 					if (round >= MAX_ROUNDS) addMsg(`到达 ${MAX_ROUNDS} 轮上限，已自动停止`, 'sys');
@@ -3527,7 +3573,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.41.0" });
+			post('ready', { version: "0.42.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
