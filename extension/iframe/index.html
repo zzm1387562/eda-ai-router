@@ -865,6 +865,29 @@
 				});
 			}
 
+			// 位号不在 eda 命名空间里，反射层够不着，
+			// 只能走主线程留的专用通道。
+			function setDesignator(ids, labels) {
+				return new Promise((resolve, reject) => {
+					if (window.parent === window) {
+						reject(new Error('不在 EDA 内运行'));
+						return;
+					}
+					const id = `d${++rpcSeq}`;
+					pendingRpc.set(id, { resolve, reject });
+					window.parent.postMessage(
+						{ source: 'eda-ai-router', type: 'designator', payload: { id, ids, designators: labels } },
+						'*',
+					);
+					setTimeout(() => {
+						if (pendingRpc.has(id)) {
+							pendingRpc.delete(id);
+							reject(new Error('设置位号超时'));
+						}
+					}, 20000);
+				});
+			}
+
 			function makeEdaProxy(path) {
 				return new Proxy(function () {}, {
 					get(_, prop) {
@@ -1357,6 +1380,9 @@
 				'__delegate -> ["wire","任务描述"]  把一块具体的活交给分工 AI，role 可选 board / component / wire。',
 				'  它们会返回文字结论，你拿到后再决定下一步调什么接口。',
 				'  连线、选型这类需要专业判断的活，优先委派，不要自己硬猜。',
+				'__place -> [{"keyword":"搜索词","ref":"U1","x":400,"y":300}]  放一个器件并打上位号。',
+				'  这是放器件的唯一正确方式，不要直接用 sch_PrimitiveComponent.create——那样器件没有位号，全是 U?。',
+				'  一次只放一个。放完再决定下一个放什么。',
 				'',
 				'【你的总局职责】',
 				'动手前先 __observe 看现状，不要在不知道画到哪的情况下瞎调接口。',
@@ -1383,6 +1409,8 @@
 				'原理图页的 documentUuid 只能来自 data[].schematic.page[].uuid。board.uuid 和 pcb.uuid 都不是文档 id，拿它们试一定失败。',
 				'放器件之前如果不确定页面开着，先 __observe 看 document 字段，或者直接调 sch_ 动作——面板会自动帮你切到原理图页。',
 				'build 阶段要连着做完，不要中途停下来等用户确认。同一个动作连续失败两次才停手。',
+				'放器件顺序：先放主控芯片（U1），再放它的外围（去耦电容、晶振、复位电阻），最后接口件。',
+				'每个器件都要有唯一位号：U1/U2、C1/C2、R1/R2 分别编号，不许重复，不许留空。',
 				'收尾时给一句话总结：放了几个器件、连了几条线、还有什么没做。',
 				'',
 				'【reply 怎么写】这是硬要求：最多两句话，60 字以内，只讲当前这一步在做什么，或者刚发现了什么要紧的事。',
@@ -1751,6 +1779,63 @@
 							// 只认一个的话它会静默传空数组，动作看起来执行了其实没参数
 							const rawArgs = action.args ?? action.params ?? action.arguments;
 							const args = Array.isArray(rawArgs) ? rawArgs : [];
+							// 放一个器件：搜索、放置、打位号、喘口气，一次只做一个。
+							// 一次甩一堆出来用户看不清顺序，位号也容易乱。
+							if (method === '__place') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const keyword = String(spec.keyword || '');
+								const ref = String(spec.ref || '');
+								const px = Number(spec.x ?? 0);
+								const py = Number(spec.y ?? 0);
+
+								if (!keyword) {
+									results.push({ method, ok: false, error: '缺少 keyword' });
+									continue;
+								}
+
+								setStatus(`正在放 ${ref || keyword}…`);
+								try {
+									const ready = await ensureSchematicOpen();
+									if (!ready) throw new Error('原理图页没打开');
+
+									const found = await rpc('eda.lib_Device.search', [keyword]);
+									const list = Array.isArray(found) ? found : [];
+									if (list.length === 0) throw new Error(`搜不到「${keyword}」`);
+									const dev = list[0];
+
+									const prim = await rpc('eda.sch_PrimitiveComponent.create', [
+										{ libraryUuid: dev.libraryUuid, uuid: dev.uuid },
+										px,
+										py,
+										'',
+										0,
+										false,
+										true,
+										true,
+									]);
+									if (!prim || !prim.primitiveId) throw new Error('放置没有返回 primitiveId');
+
+									let label = '';
+									if (ref) {
+										await setDesignator([prim.primitiveId], [ref]);
+										label = ref;
+									}
+
+									// 停一下，让用户看得见它落下来
+									await wait(300);
+
+									const line = `${label || '未命名'} ${dev.name} @(${px},${py}) id=${prim.primitiveId}`;
+									results.push({ method, ok: true, result: line });
+									summary += `放了 ${label || '未命名'}（${dev.name}）在 (${px},${py})，id=${prim.primitiveId}\n`;
+									addMsg(`已放 ${label || dev.name} 在 (${px}, ${py})`, 'sys');
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+									summary += `放 ${ref || keyword} 失败：${error.message}\n`;
+									addMsg(`放 ${ref || keyword} 失败：${error.message}`, 'sys err');
+								}
+								continue;
+							}
+
 							// 内建动作先处理，不往 eda 接口上打
 							if (method === '__observe') {
 								setStatus('正在读取画布…');
@@ -2403,7 +2488,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.30.0" });
+			post('ready', { version: "0.31.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',

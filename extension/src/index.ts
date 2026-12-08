@@ -103,6 +103,12 @@ function onPanelMessage(event: MessageEvent): void {
 			void handleRpc(req, replyTo);
 			break;
 		}
+		// 位号走这条：它不在 eda 命名空间里，反射层够不着
+		case 'designator': {
+			const req = message.payload as { id?: string; ids?: string[]; designators?: string[] };
+			void handleDesignator(req, replyTo);
+			break;
+		}
 		case 'diag': {
 			const req = message.payload as { id?: string };
 			replyTo?.postMessage(
@@ -124,6 +130,24 @@ function onPanelMessage(event: MessageEvent): void {
 		}
 		default:
 			break;
+	}
+}
+
+async function handleDesignator(
+	req: { id?: string; ids?: string[]; designators?: string[] },
+	replyTo: Window | null,
+): Promise<void> {
+	const id = String(req.id ?? '');
+	if (!id) return;
+	const started = Date.now();
+	const send = (payload: Record<string, unknown>) => {
+		replyTo?.postMessage({ source: 'eda-ai-router-host', type: 'rpc-result', payload }, '*');
+	};
+	try {
+		const data = await applyDesignators(req.ids ?? [], req.designators ?? []);
+		send({ id, ok: true, data, ms: Date.now() - started });
+	} catch (error) {
+		send({ id, ok: false, data: String(error), ms: Date.now() - started });
 	}
 }
 
@@ -221,6 +245,15 @@ const COMMANDS: Record<string, Command> = {
 		return eda.lib_Device.search(keyword);
 	},
 
+	// 器件位号。放完器件必须打标签，否则全是 U? 谁也分不清。
+	// setState_Designator 是实例方法，得先 get 出实例再 toAsync 才能调到，
+	// 反射层在中间对象上没法继续操作，所以封装成一条命令。
+	'set-designator': async (args) =>
+		applyDesignators(
+			Array.isArray(args.ids) ? args.ids.map(String) : [],
+			Array.isArray(args.designators) ? args.designators.map(String) : [],
+		),
+
 	// 自检：确认命令表本身可用，不依赖任何文档状态
 	'ping': async () => ({
 		ok: true,
@@ -245,8 +278,34 @@ const COMMANDS: Record<string, Command> = {
 	'methods': async (args) => listMethods(String(args.path ?? 'eda')),
 };
 
-function resolveOwner(path: string): { owner: Record<string, unknown>; method: string } {
-	const parts = path.split('.').map((s) => s.trim()).filter(Boolean);
+async function applyDesignators(ids: string[], labels: string[]): Promise<Array<Record<string, unknown>>> {
+	if (ids.length === 0 || ids.length !== labels.length) {
+		throw new Error('ids 与 designators 数量必须一致且非空');
+	}
+
+	const prims = await eda.sch_PrimitiveComponent.get(ids);
+	const list = Array.isArray(prims) ? prims : [prims];
+	const done: Array<Record<string, unknown>> = [];
+
+	for (let i = 0; i < list.length; i += 1) {
+		const primitive = list[i] as unknown as Record<string, unknown> | undefined;
+		if (!primitive) continue;
+		const editable =
+			typeof primitive.toAsync === 'function'
+				? (primitive.toAsync as () => Record<string, unknown>)()
+				: primitive;
+		if (typeof editable.setState_Designator !== 'function' || typeof editable.done !== 'function') {
+			throw new Error('这个图元不支持改位号');
+		}
+		(editable.setState_Designator as (v: string) => void)(labels[i]);
+		await (editable.done as () => Promise<unknown>)();
+		done.push({ id: ids[i], designator: labels[i] });
+	}
+
+	return done;
+}
+
+function resolveOwner(path: string): { owner: Record<string, unknown>; method: string } {	const parts = path.split('.').map((s) => s.trim()).filter(Boolean);
 	if (parts[0] !== 'eda') {
 		throw new Error(`只允许访问 eda 命名空间，收到：${path}`);
 	}
