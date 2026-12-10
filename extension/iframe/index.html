@@ -1709,6 +1709,11 @@
 				'__pages -> []  列出工程里所有原理图页（名称 + uuid）。决定建不建之前先看这个。',
 				'__lib -> [{"query":"100nF"}]  查本地器件库。不带 query 就回总数和标签索引。',
 				'  库里的件带价格、库存和引脚表，比在线模糊搜索可靠，选型优先用它。',
+				'__pboard -> []  读 PCB 现状：板范围、重要器件（U/J/P/Q）的坐标，单位 mil。',
+				'__pboard -> [{"items":[{"ref":"U1","x":1200,"y":800}]}]  按位号摆位置。',
+				'  PCB 布局的铁律：先把主控、连接器、传感器这些大件的相对位置定下来，再动小件。',
+				'  大件没定就摆电阻电容，摆了也是白摆。',
+				'  PCB 上要有器件，得先在 EDA 里从原理图「更新到 PCB」，这一步没有接口，要用户手动做一次。',
 				'__learn -> [{"keywords":["STM32F103C8T6","AMS1117-3.3"]}]  入几颗到本地库，一次最多 6 颗。',
 				'  入库时会临时放一下探引脚再删掉，所以要有一张打开的原理图页。',
 				'__recheck -> [{"codes":["C8734"]}]  复核价格与库存。库里存的是快照，报价前跑一次。',
@@ -3356,6 +3361,83 @@
 								continue;
 							}
 
+							// PCB 布局：不给 items 就读现状，给了就按位号摆位置。
+							// 坐标是纯数字，AI 不需要看图也能算，这是它对 AI 最友好的形态。
+							if (method === '__pboard') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const items = Array.isArray(spec.items) ? spec.items : null;
+
+								try {
+									const boardScene = await rpc('scene', []);
+									if (!boardScene || boardScene.mode !== 'pcb') {
+										results.push({
+											method,
+											ok: false,
+											error: '当前不是 PCB 页。先在 EDA 里切到 PCB，再来摆位置。',
+										});
+										continue;
+									}
+
+									const allParts = Array.isArray(boardScene.parts) ? boardScene.parts : [];
+									const range = boardScene.board || { minX: 0, minY: 0, maxX: 1000, maxY: 1000 };
+
+									if (!items) {
+										// 读：只列重要器件，小件不占上下文
+										const important = allParts.filter((part) => /^[UJPQ]/i.test(String(part.ref || '')));
+										const lines = important.map(
+											(part) =>
+												`${part.ref} ${part.name} (${Math.round(Number(part.x))},${Math.round(Number(part.y))}) 层${part.layer}`,
+										);
+										results.push({
+											method,
+											ok: true,
+											result: [
+												`板范围 X ${Math.round(range.minX)}~${Math.round(range.maxX)}，Y ${Math.round(range.minY)}~${Math.round(range.maxY)}，单位 mil`,
+												`重要器件 ${important.length} 个，全部器件 ${allParts.length} 个：`,
+												lines.join('\n'),
+											].join('\n'),
+										});
+										summary += `PCB 共 ${allParts.length} 个器件，重要 ${important.length} 个\n`;
+										continue;
+									}
+
+									// 写：按位号找 id
+									const byRef = new Map(allParts.map((part) => [String(part.ref || ''), part]));
+									const moves = [];
+									const missing = [];
+									for (const item of items) {
+										const ref = String(item.ref || '');
+										const hit = byRef.get(ref);
+										if (!hit) {
+											missing.push(ref);
+											continue;
+										}
+										moves.push({ id: hit.id, x: Number(item.x), y: Number(item.y) });
+									}
+									if (moves.length === 0) {
+										results.push({
+											method,
+											ok: false,
+											error: `这些位号在 PCB 上找不到：${missing.join('、')}`,
+										});
+										continue;
+									}
+
+									await componentOp('move', { moves });
+									results.push({
+										method,
+										ok: true,
+										result: `已摆好 ${moves.length} 个重要器件${missing.length ? `，未找到 ${missing.join('、')}` : ''}`,
+									});
+									summary += `PCB 布局：挪了 ${moves.length} 个器件\n`;
+									addMsg(`PCB 上摆好 ${moves.length} 个重要器件`, 'sys');
+									await wait(200);
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+								}
+								continue;
+							}
+
 							// 列出工程里所有原理图页
 							if (method === '__pages') {
 								setStatus('正在清点图纸…');
@@ -4672,7 +4754,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.51.0" });
+			post('ready', { version: "0.52.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',

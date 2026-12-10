@@ -275,12 +275,77 @@ function flattenPoints(flat: number[]): number[][] {
 }
 
 /**
+ * PCB 场景。单位是 1mil，和原理图的 0.01inch 差 10 倍，两边的数不要混着用。
+ *
+ * 器件放在哪、什么封装，是布局要用的全部信息。
+ * 引脚坐标不在这里取——PCB 的引脚是焊盘，属于封装几何，布局阶段用不上。
+ *
+ * 可视范围不依赖「板框接口」，用器件包围盒外扩一圈推出来：
+ * 板框字段在不同版本里名字不稳，包围盒永远算得出来。
+ */
+async function buildPcbScene(doc: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const rawIds = (await eda.pcb_PrimitiveComponent.getAllPrimitiveId()) as unknown as string[];
+	const ids = Array.isArray(rawIds) ? rawIds : [];
+
+	const details = await mapLimit(ids, 6, async (id) => {
+		try {
+			const got = await eda.pcb_PrimitiveComponent.get([id]);
+			const item = (Array.isArray(got) ? got[0] : got) as unknown as Record<string, unknown> | undefined;
+			if (!item) return null;
+			return {
+				id: String(id),
+				ref: String(item.designator ?? ''),
+				name: String(item.name ?? item.device ?? ''),
+				footprint: String(item.footprint ?? item.footprintName ?? ''),
+				x: Number(item.x ?? 0),
+				y: Number(item.y ?? 0),
+				layer: Number(item.layer ?? 0),
+				rotation: Number(item.rotation ?? 0),
+				pins: [],
+			} as Record<string, unknown>;
+		} catch {
+			return null;
+		}
+	});
+	const parts = details.filter((item): item is Record<string, unknown> => item !== null);
+
+	const xs = parts.map((part) => Number(part.x) || 0);
+	const ys = parts.map((part) => Number(part.y) || 0);
+	const pad = 300;
+	const board =
+		parts.length > 0
+			? {
+					minX: Math.min.apply(null, xs) - pad,
+					minY: Math.min.apply(null, ys) - pad,
+					maxX: Math.max.apply(null, xs) + pad,
+					maxY: Math.max.apply(null, ys) + pad,
+				}
+			: { minX: 0, minY: 0, maxX: 1000, maxY: 1000 };
+
+	return {
+		ok: true,
+		mode: 'pcb',
+		document: { uuid: String(doc.uuid ?? ''), documentType: 3 },
+		board,
+		parts,
+		wires: [],
+	};
+}
+
+/**
  * 把当前原理图页读成一个纯数据模型。
  * 这是「影子画布」的地基：器件、引脚真实坐标、连线全部结构化，
  * 工作台用它渲染，AI 用它判断分布，两边看到的是同一份事实。
  */
 async function buildScene(): Promise<Record<string, unknown>> {
-	const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+	const doc = (await eda.dmt_SelectControl.getCurrentDocumentInfo()) as unknown as
+		| Record<string, unknown>
+		| undefined;
+
+	// PCB 和原理图是两套图元，读取方式完全不同，这里分流。
+	if (doc && doc.documentType === 3) {
+		return buildPcbScene(doc);
+	}
 	if (!doc || doc.documentType !== 1) {
 		return { ok: false, reason: '当前不是原理图页，先切到原理图再打开工作台', document: doc ?? null };
 	}
@@ -570,6 +635,26 @@ async function applyMoves(
 ): Promise<Array<Record<string, unknown>>> {
 	const valid = moves.filter((m) => m.id);
 	if (valid.length === 0) throw new Error('没有给出要移动的器件 id');
+
+	// PCB 走另一条路：它没有 setState_X，改坐标要用 modify。
+	const currentDoc = (await eda.dmt_SelectControl.getCurrentDocumentInfo().catch(() => null)) as unknown as
+		| Record<string, unknown>
+		| null;
+	if (currentDoc && currentDoc.documentType === 3) {
+		const done: Array<Record<string, unknown>> = [];
+		for (const move of valid) {
+			try {
+				await eda.pcb_PrimitiveComponent.modify(move.id, {
+					x: Math.round(Number(move.x) || 0),
+					y: Math.round(Number(move.y) || 0),
+				});
+				done.push({ id: move.id, x: move.x, y: move.y, ok: true });
+			} catch (error) {
+				done.push({ id: move.id, ok: false, error: String(error) });
+			}
+		}
+		return done;
+	}
 
 	const ids = valid.map((m) => m.id);
 	const prims = await eda.sch_PrimitiveComponent.get(ids);
