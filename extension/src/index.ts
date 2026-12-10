@@ -1,4 +1,5 @@
 import extensionConfig from '../extension.json' with { type: 'json' };
+import { API_CATALOG } from './api-catalog';
 
 const WS_ID = 'eda-ai-router';
 const WS_URI = 'ws://127.0.0.1:49631';
@@ -598,6 +599,19 @@ const COMMANDS: Record<string, Command> = {
 		),
 
 	// 自检：确认命令表本身可用，不依赖任何文档状态
+	// 查接口清单。不带参数列全部类，带 cls 列那个类的方法。
+	// AI 判断某个接口存不存在时用它，比翻文档快。
+	'api-list': async (payload) => {
+		const cls = String((payload as { cls?: string } | undefined)?.cls ?? '').trim();
+		if (!cls) {
+			const classes = Object.keys(API_CATALOG).sort();
+			return { count: classes.length, classes };
+		}
+		const key = Object.keys(API_CATALOG).find((name) => name.toLowerCase() === cls.toLowerCase());
+		if (!key) return { cls, methods: [], note: '没有这个类' };
+		return { cls: key, methods: API_CATALOG[key] };
+	},
+
 	// 让面板能把虚拟工作台拉出来。建完工程立刻看到建了什么，不用自己找菜单。
 	'open-workbench': async () => {
 		void openWorkbenchPanel();
@@ -740,6 +754,30 @@ function resolveOwner(path: string): { owner: Record<string, unknown>; method: s
 }
 
 async function invokePath(path: string, callArgs: unknown[]): Promise<unknown> {
+	// 先查白名单。文档已经缝进代码了，类名或方法名写错就在本地拦下，
+	// 不用等反射层解析失败后抛一句看不出原因的异常。
+	const segments = path.split('.');
+	if (segments[0] === 'eda' && segments.length >= 3) {
+		const known = API_CATALOG[segments[1]];
+		const want = segments[2].toLowerCase();
+		if (!known) {
+			const near = Object.keys(API_CATALOG)
+				.filter((key) => key.toLowerCase().includes(segments[1].toLowerCase().slice(0, 4)))
+				.slice(0, 4);
+			throw new Error(
+				`eda.${segments[1]} 不在接口白名单里。相近的类：${near.join('、') || '无'}。用 api-list 查全部`,
+			);
+		}
+		if (!known.includes(want)) {
+			const near = known
+				.filter((name) => name.startsWith(want.slice(0, 3)))
+				.slice(0, 6);
+			throw new Error(
+				`eda.${segments[1]}.${segments[2]} 不在白名单里。同类可用：${near.join('、') || known.slice(0, 8).join('、')}`,
+			);
+		}
+	}
+
 	const { owner, method } = resolveOwner(path);
 	const fn = owner[method];
 	if (typeof fn !== 'function') {
