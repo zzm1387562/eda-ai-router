@@ -638,37 +638,11 @@
 					<p class="hint" id="libHint">选择自定义后，会列出你 EDA 里已安装的库。</p>
 				</div>
 				<div class="group">
-					<div class="group-title">多 AI 编排</div>
+					<div class="group-title">器件管理员</div>
 					<p class="hint" style="margin:0 0 6px">
-						主 AI 负责跟你对话并拆任务；分工 AI 各管一段活，可选不同模型。留「继承」就用主 AI 那套。
+						板级、元件、连线、审核都走上面那套主 AI，不再单独选模型。只有器件库这一块独立配一份，
+						它管库存、打标签、判断该不该入库，量比画图大，适合用便宜快的模型。
 					</p>
-					<select id="agentBoard">
-						<option value="inherit">板级 AI：继承主 AI</option>
-						<option value="deepseek-flash">板级 AI：deepseek-flash</option>
-						<option value="deepseek-v4-pro">板级 AI：deepseek-v4-pro</option>
-						<option value="gpt-4o">板级 AI：gpt-4o</option>
-						<option value="gpt-4o-mini">板级 AI：gpt-4o-mini</option>
-					</select>
-					<select id="agentComponent">
-						<option value="inherit">元件 AI：继承主 AI</option>
-						<option value="deepseek-flash">元件 AI：deepseek-flash</option>
-						<option value="deepseek-v4-pro">元件 AI：deepseek-v4-pro</option>
-						<option value="gpt-4o">元件 AI：gpt-4o</option>
-						<option value="gpt-4o-mini">元件 AI：gpt-4o-mini</option>
-					</select>
-					<select id="agentWire">
-						<option value="inherit">连线 AI：继承主 AI</option>
-						<option value="deepseek-flash">连线 AI：deepseek-flash</option>
-						<option value="deepseek-v4-pro">连线 AI：deepseek-v4-pro</option>
-						<option value="gpt-4o">连线 AI：gpt-4o</option>
-						<option value="gpt-4o-mini">连线 AI：gpt-4o-mini</option>
-					</select>
-					<select id="agentReview">
-						<option value="inherit">审核 AI：继承主 AI</option>
-						<option value="deepseek-flash">审核 AI：deepseek-flash</option>
-						<option value="deepseek-v4-pro">审核 AI：deepseek-v4-pro（推荐，判断更准）</option>
-						<option value="gpt-4o">审核 AI：gpt-4o</option>
-					</select>
 					<select id="agentPart">
 						<option value="inherit">器件管理员：继承主 AI</option>
 						<option value="deepseek-flash">器件管理员：deepseek-flash（推荐，量大省钱）</option>
@@ -4518,10 +4492,7 @@
 				$('strengthValue').textContent = config.strength;
 				$('reviewRounds').value = config.reviewRounds;
 				$('reviewRoundsValue').textContent = config.reviewRounds;
-				$('agentBoard').value = config.agents?.board || 'inherit';
-				$('agentComponent').value = config.agents?.component || 'inherit';
-				$('agentWire').value = config.agents?.wire || 'inherit';
-				$('agentReview').value = config.agents?.review || 'inherit';
+				// 分工 AI 一律跟随主 AI，设置页不再给它们单独的模型选择
 				$('agentPart').value = config.agents?.part || 'inherit';
 
 				// 库统计直接摆在设置页，一眼能看出攒了多少、有几个管理员
@@ -4656,10 +4627,12 @@
 				config.strength = Number($('strength').value);
 				config.reviewRounds = Number($('reviewRounds').value);
 				config.agents = {
-					board: $('agentBoard').value,
-					component: $('agentComponent').value,
-					wire: $('agentWire').value,
-					review: $('agentReview').value,
+					// 这四个固定继承主 AI。职责仍然独立、上下文仍然隔离，
+					// 只是不再让用户逐个挑模型——都走同一套平台接入。
+					board: 'inherit',
+					component: 'inherit',
+					wire: 'inherit',
+					review: 'inherit',
 					part: $('agentPart').value,
 				};
 				config.openaiKey = $('openaiKey').value.trim();
@@ -4754,7 +4727,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.53.0" });
+			post('ready', { version: "0.54.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
