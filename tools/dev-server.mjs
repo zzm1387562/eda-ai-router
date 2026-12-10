@@ -12,6 +12,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = require('../extension/node_modules/ws');
@@ -23,6 +24,17 @@ console.log(`[hub] listening on ws://127.0.0.1:${PORT}`);
 
 let extensionSocket = null;
 const cliSockets = new Set();
+const routes = new Map();
+
+function finish(id, result) {
+	const route = routes.get(id);
+	if (!route) return;
+	clearTimeout(route.timer);
+	routes.delete(id);
+	if (route.client.readyState === 1) {
+		route.client.send(JSON.stringify({ ...result, type: 'command-result', id: route.originalId }));
+	}
+}
 
 function stamp() {
 	return new Date().toTimeString().slice(0, 8);
@@ -41,6 +53,7 @@ wss.on('connection', (socket, req) => {
 
 		if (message.type === 'identify') {
 			if (message.role === 'extension') {
+				if (extensionSocket && extensionSocket !== socket) extensionSocket.close();
 				extensionSocket = socket;
 				console.log(`[hub] ${stamp()} extension attached`);
 				socket.send(JSON.stringify({ type: 'hub-ready', role: 'extension' }));
@@ -52,6 +65,7 @@ wss.on('connection', (socket, req) => {
 		}
 
 		if (message.type === 'command') {
+			if (!cliSockets.has(socket)) return;
 			console.log(`[hub] ${stamp()} command ${message.name} a0=${message.id}`);
 			if (!extensionSocket || extensionSocket.readyState !== 1) {
 				socket.send(
@@ -65,17 +79,17 @@ wss.on('connection', (socket, req) => {
 				);
 				return;
 			}
-			extensionSocket.send(raw.toString());
+			const id = randomUUID();
+			const timer = setTimeout(() => finish(id, { ok: false, data: '中枢等待扩展超时，请检查画布后再操作' }), 180000);
+			routes.set(id, { client: socket, originalId: message.id, extension: extensionSocket, timer });
+			extensionSocket.send(JSON.stringify({ ...message, id }));
 			return;
 		}
 
 		if (message.type === 'command-result') {
+			if (routes.get(message.id)?.extension !== socket) return;
 			console.log(`[hub] ${stamp()} result a0=${message.id} ok=${message.ok} ${message.ms}ms`);
-			for (const client of cliSockets) {
-				if (client.readyState === 1) {
-					client.send(raw.toString());
-				}
-			}
+			finish(message.id, message);
 			return;
 		}
 
@@ -85,6 +99,9 @@ wss.on('connection', (socket, req) => {
 	});
 
 	socket.on('close', () => {
+		for (const [id, route] of routes) {
+			if (route.client === socket || route.extension === socket) finish(id, { ok: false, data: '连接已断开，请检查原任务状态' });
+		}
 		if (socket === extensionSocket) {
 			extensionSocket = null;
 			console.log(`[hub] ${stamp()} extension detached`);

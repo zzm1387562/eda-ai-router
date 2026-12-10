@@ -16,8 +16,12 @@
 import { createInterface } from 'node:readline';
 import { createClient } from './lib/hub.mjs';
 
+import { readFileSync, statSync } from 'node:fs';
+import { extname } from 'node:path';
+import { importParts, saveParts, findParts, libraryPath } from './lib/parts.mjs';
+
 const SERVER_NAME = 'eda-ai-router';
-const SERVER_VERSION = '1.0.0';
+const SERVER_VERSION = '1.1.0';
 
 // 中枢连一次就复用，避免每个工具调用都重连
 let hub = null;
@@ -27,6 +31,11 @@ function getHub() {
 }
 
 const TOOLS = [
+	{name:'eda_connection',description:'检查扩展与器件顾问配置',inputSchema:{type:'object',properties:{}}},
+	{name:'eda_select_part',description:'向器件顾问询问选型。给出用途、电气约束和检索关键词，返回详细报告和证据。',inputSchema:{type:'object',required:['question','keywords'],properties:{question:{type:'string'},keywords:{type:'array',minItems:1,maxItems:4,items:{type:'string'}}}}},
+	{name:'eda_import_library',description:'合并用户提供的元件库。可传本机 CSV/JSON 文件路径，或附件内容与格式。识别型号、立创编号、封装或 name/code/footprint。',inputSchema:{type:'object',properties:{filePath:{type:'string'},content:{type:'string'},format:{enum:['csv','json']}}}},
+	{name:'eda_find_parts',description:'搜索本地元件库，包括已使用器件',inputSchema:{type:'object',properties:{keywords:{type:'array',items:{type:'string'}}}}},
+	{name:'eda_sync_used_parts',description:'将当前原理图或 PCB 网表用料归档，适合已有工程或手动放置后的同步。',inputSchema:{type:'object',properties:{}}},
 	{
 		name: 'eda_call',
 		description:
@@ -73,11 +82,44 @@ function textResult(text, isError = false) {
 
 async function callTool(name, args) {
 	switch (name) {
+		case 'eda_connection': {
+			const info=await getHub().call('ping');
+			const advisor=info.commands?.includes('advisor-status') ? await getHub().call('advisor-status') : {detail:'请导入 0.56.0 或更新版本'};
+			return textResult(JSON.stringify({extensionOnline:true,extensionVersion:info.version,advisor,libraryPath}));
+		}
+		case 'eda_select_part': {
+			if (!Array.isArray(args.keywords) || !args.keywords.length) throw Error('需要器件关键词');
+			const result=await getHub().call('part-research',{question:args.question,keywords:args.keywords,localMatches:findParts(args.keywords)},150000);
+			return textResult(JSON.stringify(result));
+		}
+		case 'eda_find_parts': return textResult(JSON.stringify(findParts(args.keywords || [])));
+		case 'eda_import_library': {
+			const format=args.filePath?extname(args.filePath).slice(1).toLowerCase():args.format;
+			if (!['json','csv'].includes(format)) throw Error('支持 JSON 和 CSV');
+			if (args.filePath && statSync(args.filePath).size>16000000) throw Error('文件太大，请分批导入');
+			const content=args.filePath?readFileSync(args.filePath,'utf8'):args.content;
+			if(typeof content!=='string') throw Error('缺少附件内容或路径');
+			return textResult(JSON.stringify(importParts(content,format)));
+		}
+		case 'eda_sync_used_parts': {
+			const doc=await getHub().call('current-doc');
+			if (![1,3].includes(doc?.documentType)) throw Error('请打开原理图或 PCB');
+			const netlist=JSON.parse(await getHub().invoke(doc.documentType===3?'eda.pcb_Netlist.getNetlist':'eda.sch_Netlist.getNetlist',[]));
+			const rows=Object.values(netlist.components || {}).map(p=>({otherProperty:p.props,name:p.props?.Name,footprint:p.props?.['Supplier Footprint']}));
+			return textResult(JSON.stringify(saveParts(rows,true)));
+		}
 		case 'eda_call': {
 			const path = String(args?.path ?? '').trim();
 			if (!path.startsWith('eda.')) return textResult('path 必须以 eda. 开头', true);
 			const callArgs = Array.isArray(args?.args) ? args.args : [];
 			const data = await getHub().invoke(path, callArgs);
+			if (['eda.sch_PrimitiveComponent.create','eda.pcb_PrimitiveComponent.create'].includes(path) && data?.primitiveId) {
+				try {
+					const device=callArgs[0];
+					const info=device?.uuid ? await getHub().invoke('eda.lib_Device.get',[device.uuid,device.libraryUuid]) : null;
+					saveParts([{...data,...(typeof info==='object'?info:{})}],true);
+				} catch { return textResult(JSON.stringify({placed:data,warning:'器件已放置，归档失败。请用 eda_sync_used_parts 补录，不要重复放置'})); }
+			}
 			return textResult(typeof data === 'string' ? data : JSON.stringify(data));
 		}
 		case 'eda_api_list': {
@@ -103,6 +145,7 @@ async function handle(message) {
 		return { jsonrpc: '2.0', id, result: {
 			protocolVersion: '2024-11-05',
 			capabilities: { tools: {} },
+			instructions: '主平台负责设计与画板。选型先向 eda_select_part 提供约束，用户发来的器件库用 eda_import_library 合并。',
 			serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
 		} };
 	}
@@ -128,12 +171,10 @@ const rl = createInterface({ input: process.stdin });
 // 平台常驻时 stdin 一直开着，不会走到这里。
 // 管道测试时 stdin 会提前关闭，得留一点时间把异步结果写完再退，
 // 否则最后一个 tools/call 的输出会丢。
-rl.on('close', () => {
-	setTimeout(() => {
-		if (hub) hub.close();
-		process.exit(0);
-	}, 1200);
-});
+let inFlight=0;
+let ended=false;
+function finish(){ if(ended && !inFlight) hub?.close(); }
+rl.on('close',()=>{ended=true;finish();});
 
 rl.on('line', (line) => {
 	const trimmed = line.trim();
@@ -144,6 +185,7 @@ rl.on('line', (line) => {
 	} catch {
 		return;
 	}
+	inFlight++;
 	void handle(message)
 		.then((reply) => {
 			if (reply) send(reply);
@@ -152,5 +194,5 @@ rl.on('line', (line) => {
 			if (message?.id !== undefined) {
 				send({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: String(error) } });
 			}
-		});
+		}).finally(()=>{inFlight--;finish();});
 });

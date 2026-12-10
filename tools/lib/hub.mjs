@@ -1,80 +1,66 @@
-/**
- * 本地中枢的 Node 客户端。给脚本用，不给人用。
- *
- * 与 eda-cli.mjs 的区别：那个跑一次就退出，这个常驻，
- * 可以连续发多条命令并各自等待结果，id 对不上不会串。
- */
-
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const WebSocket = require('../../extension/node_modules/ws');
-
 const HUB = 'ws://127.0.0.1:49631';
 
 export function createClient(timeoutMs = 60000) {
-	const socket = new WebSocket(HUB);
+	let connection;
+	let closed = false;
 	const pending = new Map();
-	let ready = false;
-	const waiters = [];
 
-	socket.on('open', () => {
-		socket.send(JSON.stringify({ type: 'identify', role: 'cli' }));
-		ready = true;
-		for (const fn of waiters.splice(0)) fn();
-	});
-
-	socket.on('message', (raw) => {
-		let msg;
-		try {
-			msg = JSON.parse(raw.toString());
-		} catch {
-			return;
-		}
-		if (msg.type !== 'command-result') return;
-		const waiter = pending.get(msg.id);
-		if (!waiter) return;
-		pending.delete(msg.id);
-		clearTimeout(waiter.timer);
-		if (msg.ok) waiter.resolve(msg.data);
-		else waiter.reject(new Error(String(msg.data)));
-	});
-
-	socket.on('error', (error) => {
-		for (const [, waiter] of pending) {
-			clearTimeout(waiter.timer);
-			waiter.reject(error);
-		}
-		pending.clear();
-	});
-
-	function whenReady() {
-		if (ready) return Promise.resolve();
-		return new Promise((resolve) => waiters.push(resolve));
+	function connect() {
+		if (closed) throw new Error('客户端已关闭');
+		if (connection) return connection.ready;
+		const socket = new WebSocket(HUB, { handshakeTimeout: 4000 });
+		const ready = new Promise((resolve, reject) => {
+			socket.once('open', () => {
+				socket.send(JSON.stringify({ type: 'identify', role: 'cli' }));
+				resolve(socket);
+			});
+			function disconnect(error) {
+				if (connection?.socket === socket) connection = undefined;
+				reject(error);
+				for (const request of pending.values()) {
+					if (request.socket === socket) request.finish(error);
+				}
+			}
+			socket.on('error', (cause) => disconnect(new Error('本地中枢连接失败，请检查 dev-server.mjs：' + cause.message)));
+			socket.once('close', () => disconnect(new Error('中枢连接已关闭，请检查任务状态后再操作')));
+		});
+		socket.on('message', (raw) => {
+			let message;
+			try { message = JSON.parse(raw.toString()); } catch { return; }
+			const request = pending.get(message?.id);
+			if (message?.type !== 'command-result' || request?.socket !== socket) return;
+			request.finish(message.ok ? null : new Error(String(message.data)), message.data);
+		});
+		connection = { socket, ready };
+		return ready;
 	}
 
 	async function call(name, args = {}, overrideTimeout) {
-		await whenReady();
-		const id = randomUUID().slice(0, 8);
-		const limit = overrideTimeout ?? timeoutMs;
+		const socket = await connect();
+		const id = randomUUID();
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
+			function finish(error, data) {
+				clearTimeout(timer);
 				pending.delete(id);
-				reject(new Error(`命令超时：${name}`));
-			}, limit);
-			pending.set(id, { resolve, reject, timer });
-			socket.send(JSON.stringify({ type: 'command', id, name, args }));
+				if (error) reject(error);
+				else resolve(data);
+			}
+			const timer = setTimeout(() => finish(new Error('命令超时：' + name)), overrideTimeout ?? timeoutMs);
+			pending.set(id, { socket, finish });
+			socket.send(JSON.stringify({ type: 'command', id, name, args }), (error) => {
+				if (error) finish(error);
+			});
 		});
 	}
 
-	function invoke(path, args = [], overrideTimeout) {
-		return call('call', { path, args }, overrideTimeout);
-	}
-
-	function close() {
-		socket.close();
-	}
-
-	return { call, invoke, close };
+	return {
+		call,
+		invoke: (path, args = [], limit) => call('call', { path, args }, limit),
+		close() { closed = true; connection?.socket.close(); },
+	};
 }

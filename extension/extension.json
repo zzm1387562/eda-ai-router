@@ -2,8 +2,8 @@
 	"name": "eda-ai-router",
 	"uuid": "6f9852cc07e64c5098e663e711afbd7a",
 	"displayName": "AI 布线助手",
-	"description": "让 AI 参与布线规划：读取网表、生成走线计划、按优先级协商后落地到画布。",
-	"version": "0.54.0",
+	"description": "主平台操作 EDA，器件顾问检索资料并提供选型建议。",
+	"version": "0.56.0",
 	"publisher": "zzm1387562",
 	"engines": {
 		"eda": "^3.2.0"
@@ -34,7 +34,7 @@
 				"menuItems": [
 					{
 						"id": "openAssistantHome",
-						"title": "打开助手",
+						"title": "器件顾问设置",
 						"registerFn": "openAssistant"
 					},
 					{
@@ -46,6 +46,11 @@
 						"id": "testBridgeHome",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
+					},
+					{
+						"id": "openAssistantHomeMigration",
+						"title": "迁移旧版数据",
+						"registerFn": "openMigration"
 					}
 				]
 			}
@@ -57,7 +62,7 @@
 				"menuItems": [
 					{
 						"id": "openAssistantSch",
-						"title": "打开助手",
+						"title": "器件顾问设置",
 						"registerFn": "openAssistant"
 					},
 					{
@@ -69,6 +74,11 @@
 						"id": "testBridgeSch",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
+					},
+					{
+						"id": "openAssistantSchMigration",
+						"title": "迁移旧版数据",
+						"registerFn": "openMigration"
 					}
 				]
 			}
@@ -80,7 +90,7 @@
 				"menuItems": [
 					{
 						"id": "openAssistantPcb",
-						"title": "打开助手",
+						"title": "器件顾问设置",
 						"registerFn": "openAssistant"
 					},
 					{
@@ -92,6 +102,11 @@
 						"id": "testBridgePcb",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
+					},
+					{
+						"id": "openAssistantPcbMigration",
+						"title": "迁移旧版数据",
+						"registerFn": "openMigration"
 					}
 				]
 			}

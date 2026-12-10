@@ -1,3 +1,4 @@
+import { advisorStatus, configureAdvisor, researchPart, isAdvisorConfig } from './part-advisor';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { API_CATALOG } from './api-catalog';
 
@@ -6,9 +7,7 @@ const WS_URI = 'ws://127.0.0.1:49631';
 const PANEL_ID = 'aiRouterPanel';
 
 let connected = false;
-let registered = false;
 let lastError = '尚未尝试连接';
-
 export function activate(status?: 'onStartupFinished', arg?: string): void {
 	void status;
 	void arg;
@@ -19,8 +18,12 @@ export function activate(status?: 'onStartupFinished', arg?: string): void {
 	}
 }
 
+export async function openMigration(): Promise<void> {
+ await eda.sys_IFrame.openIFrame('/iframe/index.html',480,320,PANEL_ID,{title:'迁移旧版数据'});
+}
+
 export function openAssistant(): void {
-	void openPanel();
+	configureAdvisor();
 }
 
 /**
@@ -58,27 +61,6 @@ async function openWorkbenchPanel(): Promise<void> {
 	}
 }
 
-async function openPanel(): Promise<void> {
-	try {
-		const opened = await eda.sys_IFrame.openIFrame('/iframe/index.html', 480, 700, PANEL_ID, {
-			title: 'AI 布线助手',
-			minimizeButton: true,
-			minimizeStyle: 'constricted',
-			maximizeButton: false,
-		});
-		if (!opened) {
-			eda.sys_Message.showToastMessage('面板未能打开');
-			return;
-		}
-		connect();
-		setTimeout(() => {
-			broadcast({ source: 'eda-ai-router-host', type: 'connection', payload: { connected } });
-		}, 600);
-	} catch (error) {
-		eda.sys_Message.showToastMessage(`面板打开失败：${String(error)}`);
-	}
-}
-
 /* ---------------- 与面板通信 ---------------- */
 
 function broadcast(message: unknown): void {
@@ -112,24 +94,6 @@ function onPanelMessage(event: MessageEvent): void {
 				{ source: 'eda-ai-router-host', type: 'connection', payload: { connected } },
 				'*',
 			);
-			break;
-		}
-		case 'save-config': {
-			const cfg = message.payload as { provider?: string; model?: string; hasKey?: boolean };
-			eda.sys_Message.showToastMessage(
-				`配置已保存：${cfg.provider} / ${cfg.model}，${cfg.hasKey ? '已填密钥' : '未填密钥'}`,
-			);
-			break;
-		}
-		case 'plan': {
-			const req = message.payload as { strength?: number; requirement?: string };
-			eda.sys_Message.showToastMessage(
-				`收到方案请求：强度 ${req.strength}，要求 ${(req.requirement ?? '').length} 字`,
-			);
-			break;
-		}
-		case 'run': {
-			eda.sys_Message.showToastMessage('收到布线请求，调度层尚未接入');
 			break;
 		}
 		// 面板通过这条把任意 eda 调用转进来，主线程执行后回传。
@@ -171,13 +135,6 @@ function onPanelMessage(event: MessageEvent): void {
 					payload: { id: req?.id, ok: true, version: extensionConfig.version },
 				},
 				'*',
-			);
-			break;
-		}
-		case 'chat': {
-			const entry = message.payload as { text?: string; config?: { strength?: number; model?: string } };
-			pushLog(
-				`收到需求：${(entry.text ?? '').slice(0, 60)}（强度 ${entry.config?.strength ?? '-'}）`,
 			);
 			break;
 		}
@@ -498,10 +455,6 @@ async function handleRpc(
 /* ---------------- 与本地服务通信 ---------------- */
 
 export function connect(): void {
-	if (registered) {
-		broadcast({ source: 'eda-ai-router-host', type: 'connection', payload: { connected } });
-		return;
-	}
 	try {
 		eda.sys_WebSocket.register(
 			WS_ID,
@@ -516,10 +469,8 @@ export function connect(): void {
 				eda.sys_WebSocket.send(WS_ID, JSON.stringify({ type: 'identify', role: 'extension' }));
 			},
 		);
-		registered = true;
 	} catch (error) {
 		connected = false;
-		registered = false;
 		lastError = String(error);
 		broadcast({ source: 'eda-ai-router-host', type: 'connection', payload: { connected: false } });
 		eda.sys_Message.showToastMessage(`连接失败：${lastError}`);
@@ -528,7 +479,7 @@ export function connect(): void {
 
 export function testBridge(): void {
 	connect();
-	eda.sys_Message.showToastMessage(connected ? '已连接本地服务' : '连接请求已发出，等待响应');
+	if (lastError === '尚未尝试连接' || !lastError) eda.sys_Message.showToastMessage('请用平台的 eda_connection 验证连接');
 }
 
 /* ---------------- 命令表 ---------------- */
@@ -543,6 +494,8 @@ export function testBridge(): void {
 type Command = (args: Record<string, unknown>) => Promise<unknown>;
 
 const COMMANDS: Record<string, Command> = {
+	'advisor-status': async () => advisorStatus(),
+	'part-research': researchPart,
 	// 工程与文档
 	'current-project': async () => eda.dmt_Project.getCurrentProjectInfo(),
 	'boards': async () => eda.dmt_Board.getAllBoardsInfo(),
@@ -778,6 +731,7 @@ async function invokePath(path: string, callArgs: unknown[]): Promise<unknown> {
 		}
 	}
 
+	if (path.trim().startsWith('eda.sys_Storage.') && (path.toLowerCase().includes('alluserconfigs') || isAdvisorConfig(callArgs[0]))) throw new Error('模型配置仅可在插件设置中访问');
 	const { owner, method } = resolveOwner(path);
 	const fn = owner[method];
 	if (typeof fn !== 'function') {

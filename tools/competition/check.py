@@ -1,0 +1,48 @@
+from pathlib import Path
+from zipfile import ZipFile
+import tempfile, os, sys, subprocess, json, socket
+zipfile=Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
+ r=Path(tmp).resolve()
+ with ZipFile(zipfile) as z:z.extractall(r)
+ # Change only the test endpoints, leaving the user's EDA port untouched.
+ with socket.socket() as sock:
+  sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+ for name in ['dev-server.mjs','lib/hub.mjs']:
+  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49631',str(port))
+  if name=='dev-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID,String(process.pid));setTimeout(()=>process.exit(),25000).unref();"
+  f.write_text(s,encoding='utf8')
+ home=r/'新用户'; app=home/'AppData/Local';home.mkdir();app.mkdir(parents=True)
+ cfg=home/'.workbuddy/mcp.json';cfg.parent.mkdir();cfg.write_text('{"mcpServers":{"other":{"command":"example"}}}')
+ env=dict(os.environ,LOCALAPPDATA=str(app),USERPROFILE=str(home),HOME=str(home),TEST_PID=str(r/'hub.pid'))
+ env.pop('EDA_PARTS_DIR',None)
+ exe=r/'bridge/runtime/node.exe'
+ def run(cmd,stdin=None):
+  p=subprocess.run([str(n) for n in cmd],input=stdin,encoding='utf8',capture_output=True,env=env,timeout=18)
+  if p.returncode:raise RuntimeError(p.stderr+' '+p.stdout)
+  return p.stdout
+ try:
+  for i in range(2):
+   run([exe,r/'install.cjs','WorkBuddy'])
+   pid=(r/'hub.pid').read_text()
+   if i==0:firstpid=pid
+   assert pid==firstpid
+  config=json.loads(cfg.read_text(encoding='utf8'))
+  assert config['mcpServers']['other']['command']=='example'
+  svr=config['mcpServers']['jlceda-competition']
+  base=Path(svr['args'][0]).parent
+  plugin=base/'DeepSeek-plugin/index.js'
+  ds=run([exe,'--input-type=module','-e',"const p=await import(process.argv[1]);p.apply({mcpManager:{register:(n,e)=>console.log(JSON.stringify(e))}})",plugin.as_uri()])
+  assert json.loads(ds)['command']==svr['command']
+  msgs=[{'id':1,'method':'initialize'},{'id':2,'method':'tools/list'},{'id':3,'method':'tools/call','params':{'name':'eda_find_parts','arguments':{}}}]
+  response=run([svr['command'],*svr['args']],''.join(json.dumps(dict(m,jsonrpc='2.0'))+'\n' for m in msgs))
+  answers={m['id']:m['result'] for m in map(json.loads,response.splitlines())}
+  assert answers[1]['serverInfo']['name']=='eda-ai-router'
+  assert 'eda_select_part' in [t['name'] for t in answers[2]['tools']]
+  assert json.loads(answers[3]['content'][0]['text'])==[]
+  assert (app/'eda-ai-router/parts.sqlite').is_file()
+  print('PASS: WorkBuddy config merge, reinstall, one hub, DeepSeek registration, actual stdio handshake, tool list, fresh empty database.')
+ finally:
+  if (r/'hub.pid').exists():
+   os.kill(int((r/'hub.pid').read_text()),15)
+   import time;time.sleep(.3)
