@@ -28,11 +28,11 @@
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
-| `extension/src/index.ts` | 700 | 主线程：反射层、命令表、画布读写、位号、移动删除 |
-| `extension/iframe/index.html` | 3800 | 助手面板：UI、AI 编排、器件库、布局、放置、审核 |
-| `extension/iframe/workbench.html` | 1100 | 虚拟工作台：渲染、拖动、审核意见展示 |
-| `extension/src/api-catalog.ts` | 130 | 接口白名单，由脚本生成，勿手改 |
-| `router/` | 407 | Python 布线调度器，**目前没接进画布** |
+| `extension/src/index.ts` | 891 | 主线程：反射层、命令表、画布读写、位号、移动删除 |
+| `extension/iframe/index.html` | 4738 | 助手面板：UI、AI 编排、器件库、布局、放置、审核 |
+| `extension/iframe/workbench.html` | 1198 | 虚拟工作台：渲染、拖动、审核意见展示 |
+| `extension/src/api-catalog.ts` | 126 | 接口白名单，由脚本生成，勿手改 |
+| `router/` | 521 | Python 布线调度器，**目前没接进画布** |
 | `tools/eda-cli.mjs` | — | 命令行调 EDA，调试用 |
 | `tools/eda-mcp.mjs` | — | MCP 服务，给外部平台挂载 |
 | `tools/gen-api-catalog.mjs` | — | 扫官方文档生成白名单 |
