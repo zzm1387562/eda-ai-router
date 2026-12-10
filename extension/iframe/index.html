@@ -669,6 +669,13 @@
 						<option value="deepseek-v4-pro">审核 AI：deepseek-v4-pro（推荐，判断更准）</option>
 						<option value="gpt-4o">审核 AI：gpt-4o</option>
 					</select>
+					<select id="agentPart">
+						<option value="inherit">器件管理员：继承主 AI</option>
+						<option value="deepseek-flash">器件管理员：deepseek-flash（推荐，量大省钱）</option>
+						<option value="deepseek-v4-pro">器件管理员：deepseek-v4-pro</option>
+						<option value="gpt-4o-mini">器件管理员：gpt-4o-mini</option>
+					</select>
+					<div class="hint" id="storeStat">器件库：读取中</div>
 					<input type="password" id="openaiKey" placeholder="OpenAI Key（选了 gpt 才需要）" autocomplete="off" />
 				</div>
 				<div class="group">
@@ -753,7 +760,7 @@
 				baseUrl: '',
 				strength: 50,
 				reviewRounds: 3,
-				agents: { board: 'inherit', component: 'inherit', wire: 'inherit', review: 'inherit' },
+				agents: { board: 'inherit', component: 'inherit', wire: 'inherit', review: 'inherit', part: 'inherit' },
 				openaiKey: '',
 				libMode: 'official',
 				libUuids: [],
@@ -1700,6 +1707,13 @@
 				'  【不许随手建页】建之前必须先 __pages 看已经有哪些页。有能用的就切过去，没有才建。',
 				'  同一块板子被拆成四五张空页，是最常见的错误，用户会看不到东西去哪了。',
 				'__pages -> []  列出工程里所有原理图页（名称 + uuid）。决定建不建之前先看这个。',
+				'__lib -> [{"query":"100nF"}]  查本地器件库。不带 query 就回总数和标签索引。',
+				'  库里的件带价格、库存和引脚表，比在线模糊搜索可靠，选型优先用它。',
+				'__learn -> [{"keywords":["STM32F103C8T6","AMS1117-3.3"]}]  入几颗到本地库，一次最多 6 颗。',
+				'  入库时会临时放一下探引脚再删掉，所以要有一张打开的原理图页。',
+				'__recheck -> [{"codes":["C8734"]}]  复核价格与库存。库里存的是快照，报价前跑一次。',
+				'__askpart -> [{"question":"库里有没有 3.3V 稳压"}]  问器件管理员。',
+				'  它带独立记忆和库存索引，判断该不该入库、库里有没有合适的件。',
 				'__deletePage -> [{"name":"电源"}] 或 [{"uuid":"..."}]  删掉一张多余的页。最后一页删不掉。',
 				'__scan -> []  扫描可疑器件：名字乱码、空名、问号、没有封装的，逐个列出来。',
 				'__clean -> []  删掉这些可疑器件。属于删除动作，受删除铁律约束。',
@@ -1737,6 +1751,20 @@
 				'不要把 JSON 包在代码块里，不要在前后写任何说明文字。写不进去的信息就放进 reply 字段里。',
 				'绝对不要输出 DSML、invoke、parameter、XML 标签这类工具调用语法，那是另一套机制，这里只收 JSON。',
 				'要用动作就写进 actions 数组，格式是 {"method":"名字","args":[...]}，不要用别的写法。',
+				'',
+				'【接口速查】所有路径都以 eda. 开头，下面只写方法名和参数要点：',
+				'  工程：dmt_Project.createProject(名字) / getAllProjectsUuid() / openProject(uuid) / getProjectInfo(uuid) / getCurrentProjectInfo()',
+				'    要翻已有哪些工程，用 getAllProjectsUuid，不要靠本地记录猜。',
+				'  图纸：dmt_Schematic.getAllSchematicPagesInfo() / getCurrentSchematicInfo() /',
+				'    createSchematicPage(schematicUuid) / deleteSchematicPage(pageUuid) / modifySchematicPageName(pageUuid, 新名)',
+				'  切页：dmt_EditorControl.openDocument(documentUuid) / dmt_SelectControl.getCurrentDocumentInfo()',
+				'    返回的 documentType：1 是原理图，3 是 PCB，其他不是画板页。',
+				'  器件库：lib_Device.search(关键词) / lib_Device.getByLcscIds(立创编号) / lib_Symbol / lib_Classification',
+				'  原理图：sch_PrimitiveComponent.create / get / getAllPrimitiveId / getAllPinsByPrimitiveId / delete',
+				'    sch_PrimitiveWire.create(线段数组, 网络名)',
+				'  PCB：pcb_PrimitiveComponent.create(器件, 层, x, y) / getAllPrimitiveId / get',
+				'    pcb_PrimitiveLine.create / pcb_Net / pcb_Layer / pcb_Drc / pcb_ManufactureData',
+				'  不要在 pcb_ 不存在的东西上试：这个版本没有「从原理图更新到 PCB」的接口。',
 				'',
 				'【build 阶段的执行纪律】',
 				'createProject 会自动创建一块板子（Board1，已经带原理图页和 PCB），不要再调 createBoard，不然会多出一块空板。',
@@ -2152,6 +2180,36 @@
 			// 按编号取回来的器件来自商城库，名字规范，不会出现乱码。
 			async function searchBestDevice(keyword) {
 				const key = String(keyword || '').trim();
+
+				// 先看库里有没有。库里存过引脚和标签，定位比模糊搜索准。
+				// 命中也要按编号复核一次价格和库存，库里存的只是快照。
+				const tokensForStore = key
+					.toLowerCase()
+					.split(/[\s/]+/)
+					.filter((t) => t.length >= 2);
+				const local = storeSearch(key, 4).find((part) => {
+					const hay = `${part.name} ${part.pkg} ${(part.tags || []).join(' ')} ${part.code}`.toLowerCase();
+					return tokensForStore.length > 0 && tokensForStore.every((t) => hay.includes(t));
+				});
+				if (local && local.code) {
+					try {
+						const exact = await rpc('eda.lib_Device.getByLcscIds', [local.code]);
+						const first = Array.isArray(exact) ? exact[0] : exact;
+						if (first && first.uuid && first.libraryUuid) {
+							storePut({
+								...local,
+								price: first.lcscprice || local.price,
+								stock: first.lcscinventory || local.stock,
+								checkedAt: Date.now(),
+								source: 'recheck',
+							});
+							return { device: first, seen: 1, from: 'store' };
+						}
+					} catch {
+						/* 库里这颗下架了，回落到在线搜 */
+					}
+				}
+
 				let list = [];
 				try {
 					// 实测：多传 null 当 libraryUuid / classification 会让内部取 lists 时炸掉，
@@ -2211,6 +2269,339 @@
 					// 读不回来不算失败，放都放了，别误删
 					return null;
 				}
+			}
+
+			/* ---- 器件库：本地资产，不是缓存 ---- */
+			// 库按立创编号索引。存的是真数据：价格、库存、引脚表、分类标签。
+			// 给模型看的是标签索引，不是全库，控制上下文成本。
+			const STORE_KEY = 'eda-ai-router.parts.v1';
+			let partStore = null;
+
+			function loadStore() {
+				if (partStore) return partStore;
+				try {
+					const raw = localStorage.getItem(STORE_KEY);
+					partStore = raw ? JSON.parse(raw) : null;
+				} catch {
+					partStore = null;
+				}
+				if (!partStore || typeof partStore !== 'object') {
+					partStore = { version: 1, updatedAt: 0, parts: {}, tags: {} };
+				}
+				if (!partStore.parts) partStore.parts = {};
+				if (!partStore.tags) partStore.tags = {};
+				return partStore;
+			}
+
+			// 标签索引由器件反推，不单独维护，避免两边不一致
+			function rebuildTags(parts) {
+				const tags = {};
+				for (const [code, part] of Object.entries(parts)) {
+					for (const tag of part.tags || []) {
+						const key = String(tag).toLowerCase();
+						if (!tags[key]) tags[key] = [];
+						if (tags[key].length < 80) tags[key].push(code);
+					}
+				}
+				return tags;
+			}
+
+			function saveStore() {
+				const store = loadStore();
+				store.updatedAt = Date.now();
+				store.tags = rebuildTags(store.parts);
+				try {
+					localStorage.setItem(STORE_KEY, JSON.stringify(store));
+				} catch {
+					/* 存不下就算了，不影响本轮 */
+				}
+			}
+
+			function storePut(entry) {
+				const store = loadStore();
+				const code = String(entry.code || '').trim().toUpperCase();
+				if (!code) return null;
+				const old = store.parts[code] || {};
+				store.parts[code] = {
+					code,
+					name: String(entry.name || old.name || ''),
+					pkg: String(entry.pkg || old.pkg || ''),
+					price: Number(entry.price ?? old.price ?? 0),
+					stock: Number(entry.stock ?? old.stock ?? 0),
+					tags: Array.isArray(entry.tags) && entry.tags.length > 0 ? entry.tags.map(String).slice(0, 6) : old.tags || [],
+					// 引脚表只增不覆盖：探测一次的代价不小，别拿空的盖掉已有的
+					pins: Array.isArray(entry.pins) && entry.pins.length > 0 ? entry.pins : old.pins || [],
+					vendor: String(entry.vendor || old.vendor || 'LCSC'),
+					checkedAt: Number(entry.checkedAt || Date.now()),
+					source: String(entry.source || old.source || 'online'),
+				};
+				saveStore();
+				return store.parts[code];
+			}
+
+			function storeGet(code) {
+				const store = loadStore();
+				return store.parts[String(code || '').trim().toUpperCase()] || null;
+			}
+
+			// 给模型看的摘录：一行一个，只带定位需要的字段
+			function storeLines(parts, limit = 10) {
+				return parts.slice(0, limit).map((part) => {
+					const pins = (part.pins || []).length;
+					return `${part.code} ${part.name} ${part.pkg} ${part.price}元 库存${part.stock} 引脚${pins}个 [${(part.tags || []).join('/')}]`;
+				});
+			}
+
+			function storeSearch(query, limit = 8) {
+				const store = loadStore();
+				const q = String(query || '').toLowerCase().trim();
+				const tokens = q.split(/[\s/]+/).filter((t) => t.length >= 2);
+				const hits = [];
+				for (const part of Object.values(store.parts)) {
+					const hay = [part.code, part.name, part.pkg, (part.tags || []).join(' ')].join(' ').toLowerCase();
+					let score = 0;
+					if (!q) score = 1;
+					else if (hay.includes(q)) score = 5;
+					else if (tokens.length > 0 && tokens.every((t) => hay.includes(t))) score = 4;
+					else if (tokens.some((t) => hay.includes(t))) score = 2;
+					if (score > 0) hits.push({ part, score });
+				}
+				hits.sort((a, b) => b.score - a.score || b.part.checkedAt - a.part.checkedAt);
+				return hits.slice(0, limit).map((hit) => hit.part);
+			}
+
+			// 库摘要：只报标签和总数。模型靠这个判断"库里大概有什么"，不用读全库。
+			function storeDigest() {
+				const store = loadStore();
+				const codes = Object.keys(store.parts);
+				const tagLines = Object.entries(store.tags)
+					.sort((a, b) => b[1].length - a[1].length)
+					.slice(0, 20)
+					.map(([tag, list]) => `${tag}×${list.length}`);
+				return {
+					count: codes.length,
+					updatedAt: store.updatedAt,
+					tags: tagLines,
+				};
+			}
+
+			/* ---- 器件管理员池：一个实例管 5 个工程 ---- */
+			// 规则：每个管理员最多绑 5 个工程，第 6 个自动开新实例。
+			// 绑定不可撤销——工程删了名额也不回收，避免同一实例反复换工程、上下文互串。
+			const POOL_KEY = 'eda-ai-router.pool.v1';
+			const POOL_CAP = 5;
+			let agentPool = null;
+
+			function loadPool() {
+				if (agentPool) return agentPool;
+				try {
+					const raw = localStorage.getItem(POOL_KEY);
+					agentPool = raw ? JSON.parse(raw) : null;
+				} catch {
+					agentPool = null;
+				}
+				if (!agentPool || !Array.isArray(agentPool.agents)) agentPool = { version: 1, agents: [] };
+				return agentPool;
+			}
+
+			function savePool() {
+				try {
+					localStorage.setItem(POOL_KEY, JSON.stringify(loadPool()));
+				} catch {
+					/* 存不下就算了 */
+				}
+			}
+
+			// 已经绑过就直接返回那个，不重新分配。
+			function assignPartAgent(projectUuid) {
+				const pool = loadPool();
+				const uid = String(projectUuid || '').trim();
+				if (!uid) return null;
+
+				const bound = pool.agents.find((agent) => (agent.projects || []).includes(uid));
+				if (bound) return bound;
+
+				// 优先给绑定最少的，让负载平均
+				const roomy = pool.agents
+					.filter((agent) => (agent.projects || []).length < POOL_CAP)
+					.sort((a, b) => a.projects.length - b.projects.length)[0];
+				if (roomy) {
+					roomy.projects.push(uid);
+					savePool();
+					return roomy;
+				}
+
+				const fresh = {
+					id: `pa${Date.now().toString(36)}`,
+					projects: [uid],
+					memory: [],
+					createdAt: Date.now(),
+					learned: 0,
+				};
+				pool.agents.push(fresh);
+				savePool();
+				return fresh;
+			}
+
+			// 管理员的系统提示词。只给标签索引，不给全库，控制上下文成本。
+			function buildPartAgentPrompt(agent, digest) {
+				const lines = [
+					'你是器件管理员，独立工作。你只管器件库：库里有什么、这颗料合不合适、要不要入库。',
+					`你负责 ${(agent.projects || []).length} 个工程，编号：${(agent.projects || []).join('、')}`,
+					`库存共 ${digest.count} 颗${digest.updatedAt ? `，更新于 ${new Date(digest.updatedAt).toLocaleString()}` : ''}`,
+					digest.tags.length > 0 ? `标签索引：${digest.tags.join('、')}` : '库还是空的',
+					'回答要短。给型号就给立创编号和封装。不确定就说不确定，不要编编号。',
+				];
+				return lines.join('\n');
+			}
+
+			// 问管理员一个问题。它带自己的记忆，不读主 AI 的对话。
+			async function askPartAgent(projectUuid, question) {
+				const agent = assignPartAgent(projectUuid);
+				if (!agent) throw new Error('还没有绑定工程，先建一个');
+
+				const digest = storeDigest();
+				const memory = Array.isArray(agent.memory) ? agent.memory : [];
+				const raw = await callModel(
+					[
+						{ role: 'system', content: buildPartAgentPrompt(agent, digest) },
+						...memory.slice(-6),
+						{ role: 'user', content: String(question) },
+					],
+					{ agent: resolveAgent('part'), temperature: 0.2 },
+				);
+
+				agent.memory = [
+					...memory,
+					{ role: 'user', content: String(question).slice(0, 800) },
+					{ role: 'assistant', content: String(raw).slice(0, 800) },
+				].slice(-10);
+				savePool();
+				return { raw, agent };
+			}
+
+			/* ---- 入库：引脚只能靠放置探测 ---- */
+
+			// 库里的器件数据没有引脚字段。我查过 ILIB_DeviceItem 和 ILIB_SymbolItem，
+			// 两个都没有 pins，LIB_Symbol 也没有 getAllPins 之类的方法。
+			// 唯一能拿到引脚定义的路是：临时放一个、读出来、再删掉。
+			async function probePins(device) {
+				const ready = await ensureSchematicOpen();
+				if (!ready) throw new Error('要有一张原理图页才能探测引脚');
+
+				const prim = await rpc('eda.sch_PrimitiveComponent.create', [
+					{ libraryUuid: device.libraryUuid, uuid: device.uuid },
+					585,
+					412,
+					null,
+					0,
+					false,
+					false,
+					false,
+				]).catch(() => null);
+				if (!prim || !prim.primitiveId) throw new Error('临时放置没有返回 id');
+
+				try {
+					const raw = await rpc('eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId', [prim.primitiveId]);
+					const list = Array.isArray(raw) ? raw : [];
+					return list.map((pin) => ({
+						number: String(pin.pinNumber ?? ''),
+						name: String(pin.pinName ?? ''),
+					}));
+				} finally {
+					// 临时件必须删掉，不然画布上会留一堆占位符
+					await rpc('eda.sch_PrimitiveComponent.delete', [[prim.primitiveId]]).catch(() => {});
+				}
+			}
+
+			// 让器件管理员打标签。打不出来就按封装硬拆，不让入库断在这。
+			async function classifyPart(device) {
+				const task = [
+					'给下面这个器件打 3 到 5 个检索标签，中文或通用缩写，以后靠它定位。',
+					`名称：${device.name || ''}`,
+					`封装：${device.footprint || device.footprintName || ''}`,
+					`描述：${String(device.description || '').slice(0, 160)}`,
+					'只输出 JSON：{"tags":["MCU","LQFP48","STM32"]}',
+				].join('\n');
+
+				try {
+					const raw = await callModel(
+						[
+							{ role: 'system', content: '你是器件归档员，只负责分类，不负责选型。只输出一个 JSON 对象。' },
+							{ role: 'user', content: task },
+						],
+						{ agent: resolveAgent('part'), temperature: 0.1 },
+					);
+					const parsed = parseModelJson(raw);
+					if (parsed && Array.isArray(parsed.tags) && parsed.tags.length > 0) {
+						return parsed.tags.map(String).slice(0, 5);
+					}
+				} catch {
+					/* 掉到下面的兜底 */
+				}
+
+				const fallback = String(device.footprint || device.footprintName || '')
+					.split(/[-_ ]+/)
+					.filter((t) => t.length >= 2)
+					.slice(0, 3);
+				return [...fallback, String(device.name || '').slice(0, 10)].filter(Boolean).slice(0, 4);
+			}
+
+			// 完整入库：搜器件 → 探引脚 → 打标签 → 落盘
+			async function learnPart(keyword, withPins = true) {
+				const device = await searchBestDevice(keyword);
+				if (!device) throw new Error(`搜不到「${keyword}」`);
+
+				const code = String(device.supplierId || '').trim().toUpperCase();
+				if (!/^C\d+$/i.test(code)) throw new Error(`「${device.name || keyword}」没有立创编号，不入库`);
+
+				let pins = [];
+				let pinNote = '';
+				if (withPins) {
+					try {
+						pins = await probePins(device);
+						pinNote = `引脚 ${pins.length} 个`;
+					} catch (error) {
+						pinNote = `引脚没探到（${error.message}），先只存基础信息`;
+					}
+				}
+
+				const tags = await classifyPart(device);
+				const entry = storePut({
+					code,
+					name: device.name,
+					pkg: device.footprint || device.footprintName || '',
+					price: device.lcscprice || device.jlcprice || 0,
+					stock: device.lcscinventory || device.jlcinventory || 0,
+					tags,
+					pins,
+					source: 'online',
+				});
+				return { entry, pinNote };
+			}
+
+			// 用之前再查一遍：价格和库存会变，库里存的是上一次的快照。
+			// 引脚不会变，不重复探测。
+			async function refreshPart(code) {
+				const key = String(code || '').trim().toUpperCase();
+				if (!/^C\d+$/i.test(key)) throw new Error(`「${code}」不是立创编号`);
+
+				const exact = await rpc('eda.lib_Device.getByLcscIds', [key]).catch(() => null);
+				const first = Array.isArray(exact) ? exact[0] : exact;
+				if (!first || !first.uuid) throw new Error(`${key} 在线查不到，可能已下架`);
+
+				const old = storeGet(key) || {};
+				return storePut({
+					code: key,
+					name: first.name || old.name || '',
+					pkg: first.footprint || first.footprintName || old.pkg || '',
+					price: first.lcscprice || first.jlcprice || old.price || 0,
+					stock: first.lcscinventory || first.jlcinventory || old.stock || 0,
+					tags: old.tags || [],
+					pins: old.pins || [],
+					source: 'recheck',
+					checkedAt: Date.now(),
+				});
 			}
 
 			// 放置计划存在本地，虚拟工作台读同一份。
@@ -2845,6 +3236,124 @@
 								results.push({ method, ok: true, result: '已向用户提问，本轮结束' });
 								summary += `向用户提问：${spec.question || ''}\n`;
 								break;
+							}
+
+							// 查本地器件库。只回精简行，不带全量引脚，控制上下文。
+							if (method === '__lib') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const query = String(spec.query || '').trim();
+								try {
+									if (!query) {
+										const digest = storeDigest();
+										results.push({
+											method,
+											ok: true,
+											result:
+												digest.count === 0
+													? '库是空的，还没入过库'
+													: `库里有 ${digest.count} 颗。标签索引：${digest.tags.join('、')}`,
+										});
+										continue;
+									}
+									const hits = storeSearch(query, 8);
+									results.push({
+										method,
+										ok: true,
+										result: hits.length > 0 ? storeLines(hits).join('\n') : `库里没有匹配「${query}」的器件`,
+									});
+									summary += `查库「${query}」命中 ${hits.length} 条\n`;
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+								}
+								continue;
+							}
+
+							// 入库。会临时放一下探引脚，探完立刻删。
+							if (method === '__learn') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const words = Array.isArray(spec.keywords)
+									? spec.keywords
+									: spec.keyword
+										? [spec.keyword]
+										: [];
+								if (words.length === 0) {
+									results.push({ method, ok: false, error: '要入库哪些器件？给 keyword 或 keywords' });
+									continue;
+								}
+
+								const done = [];
+								const bad = [];
+								for (const word of words.slice(0, 6)) {
+									setStatus(`正在入库 ${word}…`);
+									try {
+										const learned = await learnPart(String(word), true);
+										const agent = assignPartAgent(currentConv()?.projectUuid || '');
+										if (agent) {
+											agent.learned = (agent.learned || 0) + 1;
+											savePool();
+										}
+										done.push(`${learned.entry.code} ${learned.entry.name} ${learned.pinNote}`);
+									} catch (error) {
+										bad.push(`${word}：${error.message}`);
+									}
+								}
+
+								results.push({
+									method,
+									ok: bad.length === 0,
+									result: `入库 ${done.length} 颗${bad.length ? `，失败 ${bad.length}` : ''}｜${done.join('；')}`,
+									failed: bad,
+								});
+								summary += `入库：${done.join('；')}${bad.length ? `；失败 ${bad.join('；')}` : ''}\n`;
+								if (done.length > 0) addMsg(`已入库 ${done.length} 颗器件`, 'sys');
+								for (const line of bad) addMsg(`入库失败 ${line}`, 'sys err');
+								continue;
+							}
+
+							// 复核价格与库存。用之前跑一次，防止拿旧价做决策。
+							if (method === '__recheck') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const codes = Array.isArray(spec.codes) ? spec.codes : [];
+								if (codes.length === 0) {
+									results.push({ method, ok: false, error: '要复核哪些立创编号？给 codes 数组' });
+									continue;
+								}
+								setStatus('正在复核价格库存…');
+								const lines = [];
+								for (const code of codes.slice(0, 10)) {
+									try {
+										const part = await refreshPart(String(code));
+										lines.push(`${part.code} ${part.name} ${part.price}元 库存${part.stock}`);
+									} catch (error) {
+										lines.push(`${code} 复核失败：${error.message}`);
+									}
+								}
+								results.push({ method, ok: true, result: lines.join('\n') });
+								summary += `复核：${lines.join('；')}\n`;
+								continue;
+							}
+
+							// 问器件管理员。它带自己的记忆和库存索引回答。
+							if (method === '__askpart') {
+								const spec = args[0] && typeof args[0] === 'object' ? args[0] : {};
+								const question = String(spec.question || '').trim();
+								if (!question) {
+									results.push({ method, ok: false, error: '要问管理员什么？给 question' });
+									continue;
+								}
+								setStatus('正在问器件管理员…');
+								try {
+									const asked = await askPartAgent(currentConv()?.projectUuid || '', question);
+									results.push({
+										method,
+										ok: true,
+										result: `${asked.raw}\n（管理员 ${asked.agent.id}，负责 ${(asked.agent.projects || []).length}/${POOL_CAP} 个工程）`,
+									});
+									summary += `器件管理员答：${String(asked.raw).slice(0, 300)}\n`;
+								} catch (error) {
+									results.push({ method, ok: false, error: error.message });
+								}
+								continue;
 							}
 
 							// 列出工程里所有原理图页
@@ -3931,6 +4440,15 @@
 				$('agentComponent').value = config.agents?.component || 'inherit';
 				$('agentWire').value = config.agents?.wire || 'inherit';
 				$('agentReview').value = config.agents?.review || 'inherit';
+				$('agentPart').value = config.agents?.part || 'inherit';
+
+				// 库统计直接摆在设置页，一眼能看出攒了多少、有几个管理员
+				const digest = storeDigest();
+				const pool = loadPool();
+				$('storeStat').textContent =
+					digest.count === 0
+						? '器件库：空。让它用 __learn 入几颗'
+						: `器件库：${digest.count} 颗，标签 ${digest.tags.length} 组，管理员 ${pool.agents.length} 个（每个最多管 5 个工程）`;
 				$('openaiKey').value = config.openaiKey || '';
 				for (const radio of document.querySelectorAll('input[name="libMode"]')) {
 					radio.checked = radio.value === config.libMode;
@@ -4060,6 +4578,7 @@
 					component: $('agentComponent').value,
 					wire: $('agentWire').value,
 					review: $('agentReview').value,
+					part: $('agentPart').value,
 				};
 				config.openaiKey = $('openaiKey').value.trim();
 				const picked = document.querySelector('input[name="libMode"]:checked');
@@ -4153,7 +4672,7 @@
 				c.messages.some((m) => m.kind === 'user'),
 			);
 			newConversation();
-			post('ready', { version: "0.50.0" });
+			post('ready', { version: "0.51.0" });
 			addMsg(
 				nativeEda ? '通道：面板可直连 eda，不经过转发' : '通道：面板拿不到 eda，改走主线程转发',
 				'sys',
