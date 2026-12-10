@@ -124,6 +124,17 @@ async function handle(message) {
 }
 
 const rl = createInterface({ input: process.stdin });
+
+// 平台常驻时 stdin 一直开着，不会走到这里。
+// 管道测试时 stdin 会提前关闭，得留一点时间把异步结果写完再退，
+// 否则最后一个 tools/call 的输出会丢。
+rl.on('close', () => {
+	setTimeout(() => {
+		if (hub) hub.close();
+		process.exit(0);
+	}, 1200);
+});
+
 rl.on('line', (line) => {
 	const trimmed = line.trim();
 	if (!trimmed) return;
