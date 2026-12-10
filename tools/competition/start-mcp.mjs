@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createClient } from './tools/lib/hub.mjs';
+import { ensureSettings } from './tools/lib/settings-start.mjs';
 
 async function check() {
  const client=createClient(1500);
@@ -30,4 +31,5 @@ if (process.argv[2] !== '--hub-only') {
  await import('./tools/eda-mcp.mjs');
 } else {
  await ensureHub();
+ await ensureSettings();
 }

@@ -1,0 +1,98 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设置 · AI 布线助手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef1f3;color:#172c35;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}main{max-width:880px;margin:5vh auto;padding:24px}h1{font-size:30px;margin:0 0 15px}h2{font-size:21px;margin:0 0 16px}nav,.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}nav{margin-bottom:18px}section{padding:24px;border:1px solid #c7d2d6;background:white;border-radius:12px}button,input,select,textarea{font:inherit;border:1px solid #aabcc3;border-radius:6px;padding:7px 11px}button{cursor:pointer;background:white;color:#153e4b}button[aria-pressed=true],.primary{background:#145865;color:white}button:disabled{opacity:.5;cursor:default}label{display:grid;gap:5px;margin:12px 0}input,select,textarea{max-width:100%}textarea{width:100%;resize:vertical}.hint,small{color:#52686f}article{border-top:1px solid #dee7ea;padding:10px 0;overflow-wrap:anywhere}article small{display:block}.chatmsg{white-space:pre-wrap;margin:.6em 0}.notice{min-height:1.5em;color:#7b3c17}#proposal{border-left:3px solid #44828a;padding-left:12px}#records{margin-top:15px}[hidden]{display:none!important}
+</style><main><h1>设置</h1><nav><button data-tab="general">画板设置</button><button data-tab="config">器件顾问设置</button><button data-tab="library">器件保存</button><button data-tab="chat">对话保存器件</button></nav>
+<section id="general" hidden><h2>画板前确认</h2><div class="row"><label>参考图总数（含原理图和 PCB）<input id="references" type="number" min="2" max="10" required></label><label>完整复查轮数<input id="reviews" type="number" min="1" max="10" required></label></div><button id="savePrefs">保存画板默认值</button></section>
+<section id="config" hidden><h2>器件顾问设置</h2><div id="state" class="hint"></div><label>服务商<select id="provider"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option></select></label><label>模型名称<input id="model" value="gpt-4.1-mini"></label><label>API Key<input type="password" autocomplete="off" id="key" spellcheck="false" placeholder="粘贴 Key，或从下方导入文件"></label><button type="button" id="paste">从剪贴板粘贴</button><label>导入 Key 文件（单行 TXT 或含 apiKey 的 JSON）<input id="keyfile" type="file" accept=".txt,.json"></label><button class="primary" id="save">保存器件顾问设置</button></section>
+<section id="library" hidden><h2>本地已存器件</h2><div class="row"><select id="cat" aria-label="类别"></select><select id="sub" aria-label="子类"></select><input id="q" aria-label="搜索" placeholder="搜索名称、立创编号或作用"><button id="search">查找</button><button id="export">导出筛选结果 TXT</button></div><p class="hint">已知人民币单价从低到高排列，待询价记录排在后面。</p><div id="records"></div><div class="row"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></section>
+<section id="chat" hidden><h2>对话保存器件</h2><div id="thread" aria-live="polite"></div><label>库存操作<textarea id="input" rows="3" placeholder="告诉顾问要保存、改价或删除的器件，可一次输入多个立创编号。"></textarea></label><button class="primary" id="send">发送给器件顾问</button><div id="proposal" hidden><h3>待写入的变更</h3><div id="changes"></div><button class="primary" id="apply">确认写入</button> <button id="cancel">取消</button></div></section>
+<p id="external" hidden><a href="http://127.0.0.1:49632/" target="_blank" rel="noreferrer">在浏览器打开库存与画板设置</a></p><p class="notice" id="notice" role="status"></p></main><script>
+const $=id=>document.getElementById(id);
+const say=text=>{$('notice').textContent=text;};
+// The packaged copy uses the private EDA host channel. The loopback page uses same-origin HTTP.
+const embedded=document.documentElement.hasAttribute('data-eda-host');
+async function hostRequest(route,data){
+ const payload={route,data};
+ if(typeof eda!=='undefined' && eda.sys_MessageBus?.rpcCall){
+  return eda.sys_MessageBus.rpcCall('eda-ai-router.settings.v1',payload,route==='/chat'?125000:10000);
+ }
+ if(window.parent===window)throw Error('请从嘉立创 EDA 的设置菜单打开此页');
+ const channel=new MessageChannel();
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{channel.port1.close();reject(Error('EDA 未响应，请重新打开设置。'));},route==='/chat'?125000:10000);
+  channel.port1.onmessage=({data:reply})=>{clearTimeout(timer);channel.port1.close();reply.error?reject(Error(reply.error)):resolve(reply.value);};
+  let origin='*';
+  try{const ref=new URL(document.referrer).origin;if(ref!=='null')origin=ref;}catch{}
+  window.parent.postMessage({source:'eda-ai-router',type:'settings',payload},origin,[channel.port2]);
+ });
+}
+async function api(route,data={}){
+ if(embedded)return hostRequest(route,data);
+ const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ const result=await r.json();if(!r.ok)throw Error(result.error||'请求失败');return result;
+}
+function action(fn){return async()=>{try{say('');await fn();}catch(e){say(e.message);}};}
+let offset=0,index=[],token=null,history=[],seq=0;
+function options(el,values,all){const old=el.value;el.replaceChildren(new Option(all,''),...values.map(v=>new Option(v,v)));if(values.includes(old))el.value=old;}
+function categories(){options($('cat'),[...new Set(index.map(c=>c.category))],'全部类别');options($('sub'),[...new Set(index.filter(c=>!$('cat').value||c.category===$('cat').value).map(c=>c.subtype))],'全部子类');}
+function filter(){return {category:$('cat').value,subtype:$('sub').value,query:$('q').value.trim()};}
+async function list(){
+ const n=++seq;const data=await api('/list',{...filter(),offset,limit:21});if(n!==seq)return;
+ index=data.classes;categories();$('records').replaceChildren();
+ for(const row of data.rows.slice(0,20)){const a=document.createElement('article'),label=document.createElement('small');label.textContent=row.category+' / '+row.subtype;a.append(label,document.createTextNode(row.line));$('records').append(a);}
+ if(!data.rows.length)$('records').textContent='暂无匹配器件。';
+ $('prev').disabled=offset===0;$('next').disabled=data.rows.length<=20;$('page').textContent='第 '+(offset/20+1)+' 页';
+}
+async function status(){
+ const d=await api('/status');if(edited)return;$('state').textContent=d.configured?'已配置 '+d.provider+' / '+d.model+'，同一服务商可留空沿用 Key。':'尚未配置 Key。';
+ if(d.provider)$('provider').value=d.provider;if(d.model)$('model').value=d.model;
+}
+let edited=false;
+for(const id of ['provider','model','key'])$(id).addEventListener('input',()=>{edited=true;});
+for(const b of document.querySelectorAll('[data-tab]'))b.onclick=action(async()=>{
+ for(const t of document.querySelectorAll('[data-tab]')){const active=t===b;$(t.dataset.tab).hidden=!active;t.setAttribute('aria-pressed',String(active));}
+ $('external').hidden=!embedded||b.dataset.tab==='config';$('external').firstElementChild.hash=b.dataset.tab;
+ if(b.dataset.tab==='config')await status();
+ if(b.dataset.tab==='general')await loadPrefs();
+ if(b.dataset.tab==='library'){offset=0;await list();}
+});
+$('external').hidden=true;
+$('paste').onclick=action(async()=>{
+ try{
+  const text=(await navigator.clipboard.readText()).trim();
+  if(!text || /\s/.test(text))throw Error();
+  $('key').value=text;edited=true;say('Key 已填入，请保存器件顾问设置。');
+ }catch{$('key').focus();say('请在 Key 输入框按 Ctrl+V 或右键粘贴，也可选择 Key 文件。');}
+});
+$('key').addEventListener('keydown',e=>e.stopPropagation());
+$('key').addEventListener('paste',e=>{e.stopPropagation();const value=e.clipboardData?.getData('text/plain');if(value){e.preventDefault();$('key').setRangeText(value.trim(),$('key').selectionStart,$('key').selectionEnd,'end');edited=true;}});
+$('provider').onchange=()=>{$('model').value=$('provider').value==='openai'?'gpt-4.1-mini':'deepseek-flash';edited=true;};
+$('keyfile').onchange=action(async()=>{
+ const f=$('keyfile').files[0];$('keyfile').value='';if(!f)return;
+ if(f.size>65536)throw Error('请选择小于 64 KB 的 TXT 或 JSON 文件');
+ let d={apiKey:(await f.text()).trim()};
+ if(/\.json$/i.test(f.name)){try{d=JSON.parse(d.apiKey);}catch{throw Error('JSON 格式错误');}}
+ else if(!/\.txt$/i.test(f.name))throw Error('请选择 TXT 或 JSON 文件');
+ if(typeof d?.apiKey!=='string'||!d.apiKey.trim()||/\s/.test(d.apiKey.trim()))throw Error('需要单行 apiKey');
+ if(d.provider&&!['deepseek','openai'].includes(d.provider))throw Error('服务商无效');
+ if(d.provider&&d.provider!==$('provider').value){$('provider').value=d.provider;$('provider').onchange();}
+ edited=true;if(d.model)$('model').value=d.model;$('key').value=d.apiKey.trim();say('Key 已读入，点击保存设置生效。');
+});
+$('save').onclick=action(async()=>{const saved=await api('/save',{provider:$('provider').value,model:$('model').value,apiKey:$('key').value});if(!saved?.configured)throw Error('未确认保存，请重试');$('key').value='';edited=false;$('state').textContent='已配置 '+saved.provider+' / '+saved.model;say('器件顾问设置已保存');});
+$('cat').onchange=action(async()=>{$('sub').value='';categories();offset=0;await list();});
+$('sub').onchange=$('search').onclick=action(async()=>{offset=0;await list();});
+$('prev').onclick=action(async()=>{offset=Math.max(0,offset-20);await list();});$('next').onclick=action(async()=>{offset+=20;await list();});
+$('export').onclick=action(async()=>{const lines=[],f=filter();let rows;do{({rows}=await api('/list',{...f,offset:lines.length,limit:100}));lines.push(...rows.map(r=>'['+r.category+'/'+r.subtype+'] '+r.line));}while(rows.length===100);const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/plain;charset=utf-8'}));a.download='器件库存.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);});
+function message(role,text){history.push({role,text});const p=document.createElement('p');p.className='chatmsg';p.textContent=(role==='user'?'你：':'顾问：')+text;$('thread').append(p);}
+$('send').onclick=action(async()=>{const question=$('input').value.trim();if(!question)return;
+ $('send').disabled=true;try{const d=await api('/chat',{question,history:history.slice(-6)});message('user',question);message('assistant',d.reply);$('input').value='';
+ token=d.token||null;$('proposal').hidden=!token;$('changes').replaceChildren();for(const op of d.preview){const p=document.createElement('p');p.textContent=(op.action==='delete'?'删除 ':'保存 ')+op.line;$('changes').append(p);}
+ }finally{$('send').disabled=!!token;}
+});
+async function finish(apply){if(!token)return;const id=token;token=null;try{const d=await api(apply?'/apply':'/cancel',{token:id});message('assistant',apply?'已写入 '+d.count+' 项库存变更。':'已取消本轮变更。');}finally{$('proposal').hidden=true;$('send').disabled=false;}}
+$('apply').onclick=action(()=>finish(true));$('cancel').onclick=action(()=>finish(false));
+async function loadPrefs(){const p=await api('/preferences');$('references').value=p.references;$('reviews').value=p.reviews;}
+const initialTab=location.hash.slice(1);
+if(['general','config','library','chat'].includes(initialTab))document.querySelector('[data-tab="'+initialTab+'"]').click();
+$('savePrefs').onclick=action(async()=>{await api('/preferences/save',{references:$('references').valueAsNumber,reviews:$('reviews').valueAsNumber});say('默认值已保存，每次画板前仍会询问。');});
+</script></html>

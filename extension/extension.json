@@ -3,7 +3,7 @@
 	"uuid": "6f9852cc07e64c5098e663e711afbd7a",
 	"displayName": "AI 布线助手",
 	"description": "主平台操作 EDA，器件顾问检索资料并提供选型建议。",
-	"version": "0.56.0",
+	"version": "0.59.0",
 	"publisher": "zzm1387562",
 	"engines": {
 		"eda": "^3.2.0"
@@ -34,7 +34,7 @@
 				"menuItems": [
 					{
 						"id": "openAssistantHome",
-						"title": "器件顾问设置",
+						"title": "设置",
 						"registerFn": "openAssistant"
 					},
 					{
@@ -46,11 +46,6 @@
 						"id": "testBridgeHome",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
-					},
-					{
-						"id": "openAssistantHomeMigration",
-						"title": "迁移旧版数据",
-						"registerFn": "openMigration"
 					}
 				]
 			}
@@ -62,7 +57,7 @@
 				"menuItems": [
 					{
 						"id": "openAssistantSch",
-						"title": "器件顾问设置",
+						"title": "设置",
 						"registerFn": "openAssistant"
 					},
 					{
@@ -74,11 +69,6 @@
 						"id": "testBridgeSch",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
-					},
-					{
-						"id": "openAssistantSchMigration",
-						"title": "迁移旧版数据",
-						"registerFn": "openMigration"
 					}
 				]
 			}
@@ -90,7 +80,7 @@
 				"menuItems": [
 					{
 						"id": "openAssistantPcb",
-						"title": "器件顾问设置",
+						"title": "设置",
 						"registerFn": "openAssistant"
 					},
 					{
@@ -102,11 +92,6 @@
 						"id": "testBridgePcb",
 						"title": "测试本地连接",
 						"registerFn": "testBridge"
-					},
-					{
-						"id": "openAssistantPcbMigration",
-						"title": "迁移旧版数据",
-						"registerFn": "openMigration"
 					}
 				]
 			}

@@ -1,10 +1,9 @@
-import { advisorStatus, configureAdvisor, researchPart, isAdvisorConfig } from './part-advisor';
+import { advisorStatus, researchPart, isAdvisorConfig, inventoryAdvice, saveAdvisor } from './part-advisor';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { API_CATALOG } from './api-catalog';
 
 const WS_ID = 'eda-ai-router';
 const WS_URI = 'ws://127.0.0.1:49631';
-const PANEL_ID = 'aiRouterPanel';
 
 let connected = false;
 let lastError = '尚未尝试连接';
@@ -18,14 +17,41 @@ export function activate(status?: 'onStartupFinished', arg?: string): void {
 	}
 }
 
-export async function openMigration(): Promise<void> {
- await eda.sys_IFrame.openIFrame('/iframe/index.html',480,320,PANEL_ID,{title:'迁移旧版数据'});
+const settingsTopic = 'eda-ai-router.settings.v1';
+const localSettings = 'http://127.0.0.1:49632';
+const localRoutes = new Set(['/preferences','/preferences/save','/list','/chat','/apply','/cancel']);
+let settingsServiceReady = false;
+
+async function settingsRequest(req: { route: string; data?: Record<string, unknown> }) {
+ if (req.route === '/status') return advisorStatus();
+ if (req.route === '/save') return saveAdvisor(req.data || {});
+ if (!localRoutes.has(req.route)) throw new Error('未知设置操作');
+ let response: Response;
+ try {
+  response = await eda.sys_ClientUrl.request(localSettings + req.route, 'POST', JSON.stringify(req.data || {}), {
+   headers: { 'Content-Type': 'application/json', Origin: localSettings },
+  });
+ } catch { throw new Error('请启动平台连接器后使用库存和画板默认值。'); }
+ if(response.status === 403) throw new Error('当前 EDA 限制了本地请求，可点击「在浏览器打开」继续。');
+ const value = await response.json();
+ if (!response.ok) throw new Error(value.error || '本地设置请求失败');
+ return value;
 }
 
-export function openAssistant(): void {
-	configureAdvisor();
+export async function openAssistant(): Promise<void> {
+ try {
+  // Some EDA editions provide the private extension bus inside the frame.
+  if (!settingsServiceReady && eda.sys_MessageBus?.rpcService) {
+   eda.sys_MessageBus.rpcService(settingsTopic, settingsRequest);
+   settingsServiceReady = true;
+  }
+ } catch { /* The packaged frame also supports the existing panel message channel. */ }
+ try { window.addEventListener('message', onPanelMessage); } catch {}
+ try {
+  const opened = await eda.sys_IFrame.openIFrame('/iframe/settings.html', 720, 560, 'aiRouterSettings', {title:'设置',maximizeButton:true});
+  if (!opened) eda.sys_Message.showToastMessage('未能打开设置，请检查扩展是否已完整导入。');
+ } catch { eda.sys_Message.showToastMessage('设置页面无法打开，请重新导入当前扩展。'); }
 }
-
 /**
  * 虚拟工作台：用真实数据在本地重建一块画布，
  * 先在本地摆好、校验通过，再一次性落到 EDA。
@@ -89,6 +115,13 @@ function onPanelMessage(event: MessageEvent): void {
 	const replyTo = event.source as Window | null;
 
 	switch (message.type) {
+  case 'settings': {
+   const port = event.ports?.[0];
+   if (!port) return;
+   const req = message.payload as {route:string;data?:Record<string,unknown>};
+   void settingsRequest(req).then(value=>port.postMessage({value}), e=>port.postMessage({error:String(e.message || '设置操作失败')})).finally(()=>port.close());
+   break;
+  }
 		case 'ready': {
 			replyTo?.postMessage(
 				{ source: 'eda-ai-router-host', type: 'connection', payload: { connected } },
@@ -258,6 +291,7 @@ async function buildPcbScene(doc: Record<string, unknown>): Promise<Record<strin
 				x: Number(item.x ?? 0),
 				y: Number(item.y ?? 0),
 				layer: Number(item.layer ?? 0),
+				locked: typeof item.getState_PrimitiveLock === "function" ? Boolean(item.getState_PrimitiveLock()) : Boolean(item.primitiveLock),
 				rotation: Number(item.rotation ?? 0),
 				pins: [],
 			} as Record<string, unknown>;
@@ -494,6 +528,8 @@ export function testBridge(): void {
 type Command = (args: Record<string, unknown>) => Promise<unknown>;
 
 const COMMANDS: Record<string, Command> = {
+	'advisor-save': saveAdvisor,
+	'inventory-advice': inventoryAdvice,
 	'advisor-status': async () => advisorStatus(),
 	'part-research': researchPart,
 	// 工程与文档

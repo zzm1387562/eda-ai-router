@@ -8,8 +8,11 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
  # Change only the test endpoints, leaving the user's EDA port untouched.
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
- for name in ['dev-server.mjs','lib/hub.mjs']:
-  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49631',str(port))
+ with socket.socket() as sock:
+  sock.bind(('127.0.0.1',0));panelport=sock.getsockname()[1]
+ for name in ['settings-server.mjs','lib/settings-start.mjs','dev-server.mjs','lib/hub.mjs']:
+  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49631',str(port)).replace('49632',str(panelport))
+  if name=='settings-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID+'.panel',String(process.pid));setTimeout(()=>process.exit(),30000).unref();"
   if name=='dev-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID,String(process.pid));setTimeout(()=>process.exit(),25000).unref();"
   f.write_text(s,encoding='utf8')
  home=r/'新用户'; app=home/'AppData/Local';home.mkdir();app.mkdir(parents=True)
@@ -37,12 +40,24 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   msgs=[{'id':1,'method':'initialize'},{'id':2,'method':'tools/list'},{'id':3,'method':'tools/call','params':{'name':'eda_find_parts','arguments':{}}}]
   response=run([svr['command'],*svr['args']],''.join(json.dumps(dict(m,jsonrpc='2.0'))+'\n' for m in msgs))
   answers={m['id']:m['result'] for m in map(json.loads,response.splitlines())}
+  assert '从零画还是修改' in answers[1]['instructions']
+  assert 'eda_design' in [t['name'] for t in answers[2]['tools']]
+  import urllib.request
+  baseurl='http://127.0.0.1:'+str(panelport)
+  def post(route,data):
+   req=urllib.request.Request(baseurl+route,data=json.dumps(data).encode(),headers={'Content-Type':'application/json','Origin':baseurl})
+   with urllib.request.urlopen(req,timeout=4) as response:return json.load(response)
+  assert '对话保存器件' in urllib.request.urlopen(baseurl+'/').read().decode()
+  assert post('/preferences',{})=={'references':4,'reviews':2}
+  assert post('/preferences/save',{'references':10,'reviews':1})['references']==10
+  assert post('/list',{})['rows']==[]
   assert answers[1]['serverInfo']['name']=='eda-ai-router'
   assert 'eda_select_part' in [t['name'] for t in answers[2]['tools']]
   assert json.loads(answers[3]['content'][0]['text'])==[]
   assert (app/'eda-ai-router/parts.sqlite').is_file()
   print('PASS: WorkBuddy config merge, reinstall, one hub, DeepSeek registration, actual stdio handshake, tool list, fresh empty database.')
  finally:
+  if (r/'hub.pid.panel').exists():os.kill(int((r/'hub.pid.panel').read_text()),15)
   if (r/'hub.pid').exists():
    os.kill(int((r/'hub.pid').read_text()),15)
    import time;time.sleep(.3)

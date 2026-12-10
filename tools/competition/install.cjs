@@ -4,7 +4,7 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const source=__dirname;
-const release='0.56.0-contest.1';
+const release='0.59.0-contest.1';
 const deploy=path.join(process.env.LOCALAPPDATA,'eda-ai-router','releases',release);
 const entry='jlceda-competition';
 
