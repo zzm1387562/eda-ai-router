@@ -1,3 +1,5 @@
+import { inspectBoard } from './acceptance';
+import { addBoardOutline } from './board-outline';
 import { advisorStatus, researchPart, isAdvisorConfig, inventoryAdvice, saveAdvisor } from './part-advisor';
 import extensionConfig from '../extension.json' with { type: 'json' };
 import { API_CATALOG } from './api-catalog';
@@ -528,6 +530,15 @@ export function testBridge(): void {
 type Command = (args: Record<string, unknown>) => Promise<unknown>;
 
 const COMMANDS: Record<string, Command> = {
+	'project-tree': async ({project})=>{
+  if(typeof project!=='string'||(await eda.dmt_Project.getCurrentProjectInfo())?.uuid!==project)throw Error('工程已变化，请先核对目标');
+  if(!await eda.dmt_Project.waitForReady(project,6000))throw Error('工程树尚未就绪，请稍后回读');
+  const [boards,schematics,pcbs]=await Promise.all([eda.dmt_Board.getAllBoardsInfo(),eda.dmt_Schematic.getAllSchematicsInfo(),eda.dmt_Pcb.getAllPcbsInfo()]);
+  if((await eda.dmt_Project.getCurrentProjectInfo())?.uuid!==project||![...boards,...schematics,...pcbs].every(i=>i.parentProjectUuid===project))throw Error('工程树文档归属不一致');
+  return {project,boards,schematics,pcbs};
+ },
+ 'board-acceptance': inspectBoard,
+	'board-outline': addBoardOutline,
 	'advisor-save': saveAdvisor,
 	'inventory-advice': inventoryAdvice,
 	'advisor-status': async () => advisorStatus(),
@@ -612,7 +623,7 @@ const COMMANDS: Record<string, Command> = {
 
 	'ping': async () => ({
 		ok: true,
-		version: extensionConfig.version,
+		version: extensionConfig.version, extensionId:extensionConfig.uuid,
 		connected,
 		commands: Object.keys(COMMANDS).sort(),
 	}),

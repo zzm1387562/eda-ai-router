@@ -6,7 +6,7 @@
 <section id="config" hidden><h2>器件顾问设置</h2><div id="state" class="hint"></div><label>服务商<select id="provider"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option></select></label><label>模型名称<input id="model" value="gpt-4.1-mini"></label><label>API Key<input type="password" autocomplete="off" id="key" spellcheck="false" placeholder="粘贴 Key，或从下方导入文件"></label><button type="button" id="paste">从剪贴板粘贴</button><label>导入 Key 文件（单行 TXT 或含 apiKey 的 JSON）<input id="keyfile" type="file" accept=".txt,.json"></label><button class="primary" id="save">保存器件顾问设置</button></section>
 <section id="library" hidden><h2>本地已存器件</h2><div class="row"><select id="cat" aria-label="类别"></select><select id="sub" aria-label="子类"></select><input id="q" aria-label="搜索" placeholder="搜索名称、立创编号或作用"><button id="search">查找</button><button id="export">导出筛选结果 TXT</button></div><p class="hint">已知人民币单价从低到高排列，待询价记录排在后面。</p><div id="records"></div><div class="row"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></section>
 <section id="chat" hidden><h2>对话保存器件</h2><div id="thread" aria-live="polite"></div><label>库存操作<textarea id="input" rows="3" placeholder="告诉顾问要保存、改价或删除的器件，可一次输入多个立创编号。"></textarea></label><button class="primary" id="send">发送给器件顾问</button><div id="proposal" hidden><h3>待写入的变更</h3><div id="changes"></div><button class="primary" id="apply">确认写入</button> <button id="cancel">取消</button></div></section>
-<p id="external" hidden><a href="http://127.0.0.1:49632/" target="_blank" rel="noreferrer">在浏览器打开库存与画板设置</a></p><p class="notice" id="notice" role="status"></p></main><script>
+<p id="external" hidden><a href="http://127.0.0.1:49632/" target="_blank" rel="noreferrer">在浏览器打开此项设置</a></p><p class="notice" id="notice" role="status"></p></main><script>
 const $=id=>document.getElementById(id);
 const say=text=>{$('notice').textContent=text;};
 // The packaged copy uses the private EDA host channel. The loopback page uses same-origin HTTP.
@@ -51,7 +51,7 @@ let edited=false;
 for(const id of ['provider','model','key'])$(id).addEventListener('input',()=>{edited=true;});
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=action(async()=>{
  for(const t of document.querySelectorAll('[data-tab]')){const active=t===b;$(t.dataset.tab).hidden=!active;t.setAttribute('aria-pressed',String(active));}
- $('external').hidden=!embedded||b.dataset.tab==='config';$('external').firstElementChild.hash=b.dataset.tab;
+ $('external').hidden=!embedded;$('external').firstElementChild.hash=b.dataset.tab;
  if(b.dataset.tab==='config')await status();
  if(b.dataset.tab==='general')await loadPrefs();
  if(b.dataset.tab==='library'){offset=0;await list();}

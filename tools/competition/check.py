@@ -10,8 +10,13 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0));panelport=sock.getsockname()[1]
- for name in ['settings-server.mjs','lib/settings-start.mjs','dev-server.mjs','lib/hub.mjs']:
-  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49631',str(port)).replace('49632',str(panelport))
+ with socket.socket() as sock:
+  sock.bind(('127.0.0.1',0));httpport=sock.getsockname()[1]
+ launcher=r/'bridge/http-start.mjs'
+ launcher.write_text(launcher.read_text(encoding='utf8').replace('49635',str(httpport)),encoding='utf8')
+ for name in ['http-mcp.mjs','settings-server.mjs','lib/settings-start.mjs','dev-server.mjs','lib/hub.mjs']:
+  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49635',str(httpport)).replace('49631',str(port)).replace('49632',str(panelport))
+  if name=='http-mcp.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID+'.http',String(process.pid));setTimeout(()=>process.exit(),40000).unref();"
   if name=='settings-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID+'.panel',String(process.pid));setTimeout(()=>process.exit(),30000).unref();"
   if name=='dev-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID,String(process.pid));setTimeout(()=>process.exit(),25000).unref();"
   f.write_text(s,encoding='utf8')
@@ -26,7 +31,7 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   return p.stdout
  try:
   for i in range(2):
-   run([exe,r/'install.cjs','WorkBuddy'])
+   run([os.environ['COMSPEC'],'/d','/c','call',r/'安装到 WorkBuddy.cmd'],'\n')
    pid=(r/'hub.pid').read_text()
    if i==0:firstpid=pid
    assert pid==firstpid
@@ -42,7 +47,22 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   answers={m['id']:m['result'] for m in map(json.loads,response.splitlines())}
   assert '从零画还是修改' in answers[1]['instructions']
   assert 'eda_design' in [t['name'] for t in answers[2]['tools']]
+  assert 'eda_connection' in [t['name'] for t in answers[2]['tools']]
   import urllib.request
+  url=(app/'eda-ai-router/连接地址.txt').read_text().strip()
+  def rpc(msg,session=None):
+   headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
+   if session:headers['Mcp-Session-Id']=session
+   request=urllib.request.Request(url,data=json.dumps(dict(jsonrpc='2.0',**msg)).encode(),headers=headers)
+   with urllib.request.urlopen(request,timeout=10) as res:return res.headers.get('Mcp-Session-Id'),json.load(res) if res.status!=202 else None
+  session,init=rpc({'id':1,'method':'initialize','params':{'protocolVersion':'2025-03-26'}})
+  assert session and 'widthMm' in init['result']['instructions']
+  rpc({'method':'notifications/initialized'},session)
+  _,listing=rpc({'id':2,'method':'tools/list'},session)
+  assert 'eda_settings' in [t['name'] for t in listing['result']['tools']]
+  _,settings=rpc({'id':3,'method':'tools/call','params':{'name':'eda_settings','arguments':{}}},session)
+  assert json.loads(settings['result']['content'][0]['text'])['defaults']=={'references':4,'reviews':2}
+  with urllib.request.urlopen(urllib.request.Request(url,method='DELETE',headers={'Mcp-Session-Id':session})) as res:assert res.status==200
   baseurl='http://127.0.0.1:'+str(panelport)
   def post(route,data):
    req=urllib.request.Request(baseurl+route,data=json.dumps(data).encode(),headers={'Content-Type':'application/json','Origin':baseurl})
@@ -57,6 +77,7 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   assert (app/'eda-ai-router/parts.sqlite').is_file()
   print('PASS: WorkBuddy config merge, reinstall, one hub, DeepSeek registration, actual stdio handshake, tool list, fresh empty database.')
  finally:
+  if (r/'hub.pid.http').exists():os.kill(int((r/'hub.pid.http').read_text()),15)
   if (r/'hub.pid.panel').exists():os.kill(int((r/'hub.pid.panel').read_text()),15)
   if (r/'hub.pid').exists():
    os.kill(int((r/'hub.pid').read_text()),15)

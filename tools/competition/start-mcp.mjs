@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createClient } from './tools/lib/hub.mjs';
+import { ensureHttp } from './http-start.mjs';
 import { ensureSettings } from './tools/lib/settings-start.mjs';
 
 async function check() {
@@ -11,7 +12,7 @@ async function check() {
   if (!info?.commands?.includes('scene')) throw Error('本地端口上的服务未返回 EDA 工具列表');
   return true;
  } catch (err) {
-  if (err.message.includes('扩展没有连上')) return true;
+  if (err.message.includes('扩展没有连上') || err.message==='命令超时：ping') return true;
   if (err.message.includes('ECONNREFUSED')) return false;
   throw err;
  } finally { client.close(); }
@@ -28,8 +29,10 @@ export async function ensureHub() {
 }
 if (process.argv[2] !== '--hub-only') {
  await ensureHub();
+ void ensureHttp().catch(e=>console.error(e.message));
  await import('./tools/eda-mcp.mjs');
 } else {
  await ensureHub();
  await ensureSettings();
+ await ensureHttp();
 }

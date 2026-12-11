@@ -18,7 +18,7 @@ import { createClient } from './lib/hub.mjs';
 
 import { readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
-import { importParts, saveParts, findParts, matchingCards, listCards, classes, preferences, libraryPath } from './lib/parts.mjs';
+import { importParts, saveParts, findParts, matchingCards, listCards, classes, preferences, setPreferences, libraryPath } from './lib/parts.mjs';
 import { ensureSettings } from './lib/settings-start.mjs';
 
 import { rules, designTool, designSession } from './lib/design.mjs';
@@ -35,6 +35,7 @@ function getHub() {
 
 const TOOLS = [
  designTool,
+ {name:'eda_settings',description:'读取画板默认值、返回本机设置页，或保存参考图数与复查轮数。Key 只在设置页输入。',inputSchema:{type:'object',properties:{references:{type:'integer',minimum:2,maximum:10},reviews:{type:'integer',minimum:1,maximum:10}},additionalProperties:false}},
 	{name:'eda_connection',description:'检查扩展与器件顾问配置',inputSchema:{type:'object',properties:{}}},
 	{name:'eda_select_part',description:'向器件顾问询问选型。给出用途、电气约束和检索关键词，返回详细报告和证据。',inputSchema:{type:'object',required:['question','keywords'],properties:{question:{type:'string'},keywords:{type:'array',minItems:1,maxItems:4,items:{type:'string'}}}}},
 	{name:'eda_import_library',description:'合并用户提供的元件库。可传本机 CSV/JSON 文件路径，或附件内容与格式。识别型号、立创编号、封装或 name/code/footprint。',inputSchema:{type:'object',properties:{filePath:{type:'string'},content:{type:'string'},format:{enum:['csv','json']}}}},
@@ -43,7 +44,7 @@ const TOOLS = [
 	{
 		name: 'eda_call',
 		description:
-			'调用嘉立创 EDA 的一个接口。path 必须以 eda. 开头，例如 eda.dmt_Project.createProject。' +
+			'通过本连接器调用 EDA；先读当前工程及文档，按真实 UUID 操作。' +
 			'不确定方法名时先跑 eda_api_list 查白名单，不要猜。',
 		inputSchema: {
 			type: 'object',
@@ -86,11 +87,15 @@ function textResult(text, isError = false) {
 
 async function callTool(name, args) {
 	switch (name) {
-		case 'eda_design': return textResult(JSON.stringify(await design.step(args)));
+		case 'eda_settings': {
+   if(Object.keys(args).length)setPreferences(args);
+   return textResult(JSON.stringify({defaults:preferences(),advisorUrl:'http://127.0.0.1:49632/#config',settingsUrl:'http://127.0.0.1:49632/#general'}));
+  }
+  case 'eda_design': return textResult(JSON.stringify(await design.step(args)));
 		case 'eda_connection': {
 			const info=await getHub().call('ping');
 			const advisor=info.commands?.includes('advisor-status') ? await getHub().call('advisor-status') : {detail:'请导入 0.56.0 或更新版本'};
-			return textResult(JSON.stringify({extensionOnline:true,extensionVersion:info.version,advisor,libraryPath}));
+			return textResult(JSON.stringify({connector:'jlceda-competition',extensionOnline:true,extensionVersion:info.version,extensionId:info.extensionId,acceptanceAvailable:info.commands?.includes('board-acceptance'),outlineAvailable:info.commands?.includes('board-outline'),settingsUrl:'http://127.0.0.1:49632/#config',rules,advisor,libraryPath}));
 		}
 		case 'eda_select_part': {
 			if (!Array.isArray(args.keywords) || !args.keywords.length) throw Error('需要器件关键词');
@@ -137,7 +142,7 @@ async function callTool(name, args) {
 			return textResult(JSON.stringify(data));
 		}
 		case 'eda_scene': {
-			const data = await getHub().call('scene');
+			const data = await design.scene();
 			return textResult(JSON.stringify(data));
 		}
 		case 'eda_open_workbench': {

@@ -4,7 +4,7 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const source=__dirname;
-const release='0.59.0-contest.1';
+const release='0.62.0-contest.1';
 const deploy=path.join(process.env.LOCALAPPDATA,'eda-ai-router','releases',release);
 const entry='jlceda-competition';
 
@@ -30,7 +30,10 @@ function configureWorkBuddy(server){
  if(!config || typeof config!=='object' || Array.isArray(config))throw Error('现有 WorkBuddy 配置格式无法合并');
  config.mcpServers??={};
  if(typeof config.mcpServers!=='object'||Array.isArray(config.mcpServers))throw Error('mcpServers 格式无法合并');
- const next={type:'stdio',...server,timeout:180000};
+ const old=config.mcpServers[entry];
+ const next=old?.type==='http' && /^http:\/\/127\.0\.0\.1:4963[345]\/mcp\/[a-f0-9]{64}$/.test(old.url)
+  ? {...old,url:fs.readFileSync(path.join(process.env.LOCALAPPDATA,'eda-ai-router','连接地址.txt'),'utf8').trim()}
+  : {type:'stdio',...server,timeout:180000};
  if(JSON.stringify(config.mcpServers[entry])===JSON.stringify(next))return;
  config.mcpServers[entry]=next;
  const temporary=file+'.'+randomUUID()+'.tmp';
@@ -47,6 +50,9 @@ function main(){
  const platform=process.argv[2];
  if(!['WorkBuddy','DeepSeek'].includes(platform))throw Error('请使用对应平台的安装入口');
  const server=installPayload();
+ const hub=spawnSync(server.command,[...server.args,'--hub-only'],{stdio:'inherit',windowsHide:true});
+ if(hub.status!==0)throw Error('连接器启动失败。可以重新运行本安装入口。');
+
  if(platform==='WorkBuddy'){
   configureWorkBuddy(server);
   console.log('WorkBuddy 连接器已写入当前用户配置。请重新打开 WorkBuddy 并启用 jlceda-competition。');
@@ -56,8 +62,7 @@ function main(){
   console.log('在 DeepSeek Harness 桌面端的「插件 → 添加插件」中选择或粘贴此本地目录，然后启用：\n'+folder);
   if(clip.status===0)console.log('插件目录已复制到剪贴板。');
  }
- const hub=spawnSync(server.command,[...server.args,'--hub-only'],{stdio:'inherit',windowsHide:true});
- if(hub.status!==0)throw Error('平台配置已就绪，中枢启动失败。可以重新运行本安装入口。');
+ console.log('自定义连接器可选 Streamable HTTP。本机专用 URL 位于 '+path.join(process.env.LOCALAPPDATA,'eda-ai-router','连接地址.txt'));
  console.log('在嘉立创 EDA 专业版导入同包的 AI布线助手.eext，点击「测试本地连接」。');
 }
 try{main();}catch(e){console.error('安装提示：'+e.message);process.exitCode=1;}
