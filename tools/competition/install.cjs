@@ -4,7 +4,7 @@ const path=require('node:path');
 const {spawnSync}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const source=__dirname;
-const release='0.62.0-contest.1';
+const release='0.64.3-contest.1';
 const deploy=path.join(process.env.LOCALAPPDATA,'eda-ai-router','releases',release);
 const entry='jlceda-competition';
 
@@ -31,7 +31,7 @@ function configureWorkBuddy(server){
  config.mcpServers??={};
  if(typeof config.mcpServers!=='object'||Array.isArray(config.mcpServers))throw Error('mcpServers 格式无法合并');
  const old=config.mcpServers[entry];
- const next=old?.type==='http' && /^http:\/\/127\.0\.0\.1:4963[345]\/mcp\/[a-f0-9]{64}$/.test(old.url)
+ const next=old?.type==='http' && /^http:\/\/127\.0\.0\.1:496(?:3[3456789]|40)\/mcp\/[a-f0-9]{64}$/.test(old.url)
   ? {...old,url:fs.readFileSync(path.join(process.env.LOCALAPPDATA,'eda-ai-router','连接地址.txt'),'utf8').trim()}
   : {type:'stdio',...server,timeout:180000};
  if(JSON.stringify(config.mcpServers[entry])===JSON.stringify(next))return;

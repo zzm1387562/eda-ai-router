@@ -8,7 +8,7 @@ AI 布线助手比赛包 · Windows x64
    DeepSeek Harness 桌面端：在「插件 → 添加插件」粘贴安装器复制的本地目录，安装并启用。需要支持 mcpManager.register 的 Harness 版本。
 3. 在嘉立创 EDA 专业版的扩展管理中导入「AI布线助手.eext」，按 EDA 提示允许扩展外部交互，点击「AI 布线助手 → 测试本地连接」。
 4. 如果要使用器件选型顾问，在 EDA 打开「AI 布线助手 → 设置 → 器件顾问设置」，在 API Key 输入框按 Ctrl+V、点击「从剪贴板粘贴」，或选择 Key 文件。TXT 文件写一行 Key；JSON 使用 apiKey 字段，可选 provider（openai 或 deepseek）和 model。确认服务商、模型名称后点击「保存器件顾问设置」。打开设置和保存 Key 均可在平台连接器离线时使用。
-5. 回到刚才的 AI 桌面端，输入「调用 eda_connection，确认嘉立创 EDA 已连接。新建工程，设计一块带 SWD 接口的 STM32 最小系统板。先做原理图并校验网表，再同步 PCB。」
+5. 回到刚才的 AI 桌面端，输入「调用 jlceda-competition 的 eda_connect，读取工作流程并按返回的 receipt 确认，再调用 eda_connection，确认嘉立创 EDA 已连接。新建工程，设计一块带 SWD 接口的 STM32 最小系统板。先做原理图并校验网表，再同步 PCB。」
 
 本地数据
 

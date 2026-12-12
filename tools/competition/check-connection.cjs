@@ -5,10 +5,11 @@ const path = require('node:path');
 
 async function main() {
   const file = path.join(os.homedir(), '.workbuddy', 'mcp.json');
-  const config = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-  const server = config.mcpServers?.['jlceda-competition'];
-  if (server?.type !== 'http' || !/^http:\/\/127\.0\.0\.1:49635\/mcp\/[a-f0-9]{64}$/.test(server.url)) {
-    throw Error('当前 WorkBuddy 配置未指向 0.61 的本机 HTTP 连接器');
+  const config = fs.existsSync(file)?JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')):{};
+  const entry = config.mcpServers?.['jlceda-competition'];
+  const server = entry?.type==='http'?entry:{url:fs.readFileSync(path.join(process.env.LOCALAPPDATA,'eda-ai-router','连接地址.txt'),'utf8').trim()};
+  if (!/^http:\/\/127\.0\.0\.1:49640\/mcp\/[a-f0-9]{64}$/.test(server.url)) {
+    throw Error('连接地址尚未更新，请重跑同包的平台安装入口');
   }
   const headers = {'Content-Type':'application/json', Accept:'application/json, text/event-stream'};
   async function send(method, id, params) {
@@ -33,6 +34,16 @@ async function main() {
     await send('notifications/initialized');
     const list = await send('tools/list',2,{});
     if (!list.tools?.some(tool=>tool.name==='eda_connection')) throw Error('MCP 工具列表缺少 eda_connection');
+    const call=async(id,name,args={})=>{
+      const result=await send('tools/call',id,{name,arguments:args});
+      if(result.isError)throw Error('连接自检未通过 '+name);
+      return JSON.parse(result.content[0].text);
+    };
+    const skill=await call(4,'eda_connect');
+    if(!skill.workflow||!skill.receipt)throw Error('未收到画板流程');
+    const ack=await call(5,'eda_connect',{receipt:skill.receipt});
+    if(!ack.acknowledged)throw Error('技能回执未通过');
+    console.log('本机 HTTP 已接通，本次自检会话已读取并确认技能 '+skill.version);
     const result = await send('tools/call',3,{name:'eda_connection',arguments:{}});
     if (result.isError) throw Error(String(result.content?.[0]?.text || 'EDA 状态查询失败'));
     const {extensionOnline,extensionVersion,acceptanceAvailable} = JSON.parse(result.content[0].text);

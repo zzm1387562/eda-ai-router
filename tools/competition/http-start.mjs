@@ -15,13 +15,13 @@ export async function ensureHttp(){
   token=readFileSync(tokenPath,'utf8').trim();
  }
  if(!/^[0-9a-f]{64}$/.test(token))throw Error('本机连接地址生成失败');
- const url='http://127.0.0.1:49635/mcp/'+token;
+ const url='http://127.0.0.1:49640/mcp/'+token;
  async function ready(){try{const r=await fetch(url,{signal:AbortSignal.timeout(750)});return r.status===405&&r.headers.get('allow')==='POST, DELETE';}catch{return false;}}
  if(!await ready()){
   const child=spawn(process.execPath,[fileURLToPath(new URL('./tools/http-mcp.mjs',import.meta.url))],{detached:true,windowsHide:true,stdio:'ignore'});
   await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.unref();
   for(let i=0;i<25&&!await ready();i++)await delay(100);
-  if(!await ready())throw Error('本机 HTTP 连接器未启动，请检查 49635 端口');
+  if(!await ready())throw Error('本机 HTTP 连接器未启动，请检查 49640 端口');
  }
  writeFileSync(join(dir,'连接地址.txt'),url+'\n',{mode:0o600});
 }

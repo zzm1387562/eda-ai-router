@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-const port=49635, host='127.0.0.1:'+port;
+const port=49640, host='127.0.0.1:'+port;
 const secret=readFileSync(join(process.env.LOCALAPPDATA,'eda-ai-router','mcp-token'),'utf8').trim();
 if(!/^[a-f0-9]{64}$/.test(secret))throw Error('连接器凭据无效');
 const sessions=new Map();

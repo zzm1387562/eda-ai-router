@@ -1,4 +1,5 @@
 import { inspectBoard } from './acceptance';
+import {copper,routingStatus} from './copper';
 import { addBoardOutline } from './board-outline';
 import { advisorStatus, researchPart, isAdvisorConfig, inventoryAdvice, saveAdvisor } from './part-advisor';
 import extensionConfig from '../extension.json' with { type: 'json' };
@@ -54,41 +55,6 @@ export async function openAssistant(): Promise<void> {
   if (!opened) eda.sys_Message.showToastMessage('未能打开设置，请检查扩展是否已完整导入。');
  } catch { eda.sys_Message.showToastMessage('设置页面无法打开，请重新导入当前扩展。'); }
 }
-/**
- * 虚拟工作台：用真实数据在本地重建一块画布，
- * 先在本地摆好、校验通过，再一次性落到 EDA。
- * 它和助手面板一样，只通过 postMessage 里的 rpc 通道拿数据。
- */
-export function openWorkbench(): void {
-	void openWorkbenchPanel();
-}
-
-async function openWorkbenchPanel(): Promise<void> {
-	try {
-		// 尺寸别给太大。EDA 窗口不一定占满屏幕，超了就开不出来或者开成一条缝。
-		// 标识符用驼峰，和主面板保持一致，避免某些版本对连字符处理不一致。
-		const opened = await eda.sys_IFrame.openIFrame(
-			'/iframe/workbench.html',
-			900,
-			640,
-			'aiRouterWorkbench',
-			{
-				title: '虚拟工作台 · 先摆好再落到画布',
-				minimizeButton: true,
-				minimizeStyle: 'constricted',
-				maximizeButton: true,
-			},
-		);
-		if (!opened) {
-			eda.sys_Message.showToastMessage('工作台未能打开，可能窗口尺寸受限');
-			return;
-		}
-		eda.sys_Message.showToastMessage('工作台已打开');
-	} catch (error) {
-		eda.sys_Message.showToastMessage(`工作台打开失败：${String(error)}`);
-	}
-}
-
 /* ---------------- 与面板通信 ---------------- */
 
 function broadcast(message: unknown): void {
@@ -373,6 +339,7 @@ async function buildScene(): Promise<Record<string, unknown>> {
 				x: Number(item.x ?? 0),
 				y: Number(item.y ?? 0),
 				rotation: Number(item.rotation ?? 0),
+				locked: typeof item.getState_PrimitiveLock==='function'?Boolean(item.getState_PrimitiveLock()):Boolean(item.primitiveLock),
 				pins,
 			} as Record<string, unknown>;
 		} catch {
@@ -539,6 +506,8 @@ const COMMANDS: Record<string, Command> = {
  },
  'board-acceptance': inspectBoard,
 	'board-outline': addBoardOutline,
+	'board-copper': copper,
+	'board-routing': routingStatus,
 	'advisor-save': saveAdvisor,
 	'inventory-advice': inventoryAdvice,
 	'advisor-status': async () => advisorStatus(),
@@ -549,7 +518,7 @@ const COMMANDS: Record<string, Command> = {
 	'schematics': async () => eda.dmt_Schematic.getAllSchematicsInfo(),
 	'current-doc': async () => eda.dmt_SelectControl.getCurrentDocumentInfo(),
 
-	// 虚拟工作台的数据源：一次把当前原理图页的器件、引脚、连线全捞出来。
+	// 场景数据源：一次把当前原理图页的器件、引脚、连线全捞出来。
 	// 工作台和助手都调它，避免各自拼装导致两边看到的东西不一样。
 	'scene': async () => buildScene(),
 
@@ -610,12 +579,6 @@ const COMMANDS: Record<string, Command> = {
 		const key = Object.keys(API_CATALOG).find((name) => name.toLowerCase() === cls.toLowerCase());
 		if (!key) return { cls, methods: [], note: '没有这个类' };
 		return { cls: key, methods: API_CATALOG[key] };
-	},
-
-	// 让面板能把虚拟工作台拉出来。建完工程立刻看到建了什么，不用自己找菜单。
-	'open-workbench': async () => {
-		void openWorkbenchPanel();
-		return { ok: true };
 	},
 
 	// 命令行调试用：把当前原理图页导成 PNG base64

@@ -2,6 +2,7 @@
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import argparse
+import subprocess
 import json
 import shutil
 import tempfile
@@ -20,8 +21,20 @@ with tempfile.TemporaryDirectory(dir=src) as temp:
  bridge=root/'bridge'
  (bridge/'runtime').mkdir(parents=True)
  (bridge/'tools/lib').mkdir(parents=True)
- for name in ['eda-mcp.mjs','http-mcp.mjs', 'dev-server.mjs', 'settings-server.mjs', 'settings.html', 'layout.html', 'lib/hub.mjs', 'lib/parts.mjs', 'lib/design.mjs','lib/project-tree.mjs', 'lib/sources.mjs', 'lib/classify.mjs', 'lib/settings-start.mjs']:
+ for name in ['eda-mcp.mjs','http-mcp.mjs', 'dev-server.mjs', 'settings-server.mjs', 'settings.html', 'lib/hub.mjs', 'lib/parts.mjs', 'lib/design.mjs','lib/project-tree.mjs', 'lib/sources.mjs', 'lib/classify.mjs', 'lib/settings-start.mjs']:
   shutil.copyfile(args.repo/'tools'/name,bridge/'tools'/name)
+ shutil.copyfile(args.repo/'tools/lib/handbook.mjs',bridge/'tools/lib/handbook.mjs')
+ for name in ['SKILL.md','references/layout-rules.md','references/routing.md','references/pcb-editing.md','references/api-gotchas.md']:
+  dest=bridge/'tools/handbook'/name
+  dest.parent.mkdir(parents=True,exist_ok=True)
+  shutil.copyfile(args.repo/'tools/handbook'/name,dest)
+ subprocess.run([str(args.node.resolve()),'--input-type=module','-e',"""
+ import './lib/design.mjs';
+ import {handbookTool,readChapter} from './lib/handbook.mjs';
+ for (const chapter of handbookTool.inputSchema.properties.chapter.enum) {
+  if (!readChapter(chapter).trim()) throw Error('Empty chapter: '+chapter);
+ }
+ """],cwd=bridge/'tools',check=True)
  ws=args.repo/'extension/node_modules/ws'
  for name in ['package.json','index.js','browser.js','wrapper.mjs','LICENSE',*[p.relative_to(ws) for p in (ws/'lib').glob('*.js')]]:
   f=bridge/'extension/node_modules/ws'/name
@@ -34,7 +47,7 @@ with tempfile.TemporaryDirectory(dir=src) as temp:
  shutil.copyfile(args.extension,root/'AI布线助手.eext')
  plugin=root/'DeepSeek-plugin'
  plugin.mkdir()
- write_json(plugin/'package.json',{'name':'dsh-jlceda-competition','version':'0.62.0','type':'module','main':'index.js','description':'嘉立创 EDA 专业版桌面连接器','dsh':{'bundle':{'patch':'./cordis.patch.yml'}}})
+ write_json(plugin/'package.json',{'name':'dsh-jlceda-competition','version':'0.64.3','type':'module','main':'index.js','description':'嘉立创 EDA 专业版桌面连接器','dsh':{'bundle':{'patch':'./cordis.patch.yml'}}})
  (plugin/'cordis.patch.yml').write_text('- insert:\n    - id: jlceda-competition\n      name: dsh-jlceda-competition\n',encoding='utf8')
  shutil.copyfile(src/'deepseek.mjs',plugin/'index.js')
  for platform in ('DeepSeek','WorkBuddy'):
@@ -50,6 +63,12 @@ with tempfile.TemporaryDirectory(dir=src) as temp:
    'set "result=2"', ':done', 'pause', 'exit /b %result%'
   ]
   (root/('安装到 '+platform+'.cmd')).write_bytes(('\r\n'.join(lines)+'\r\n').encode('utf8'))
+ (root/'连接自检.cmd').write_bytes(('\r\n'.join([
+  '@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul',
+  '"%~dp0bridge\\runtime\\node.exe" "%~dp0bridge\\start-mcp.mjs" --hub-only',
+  'if errorlevel 1 goto done','"%~dp0bridge\\runtime\\node.exe" "%~dp0check-connection.cjs"',
+  ':done','set "result=%errorlevel%"','pause','exit /b %result%',''
+ ])).encode('utf8'))
  args.output.parent.mkdir(parents=True,exist_ok=True)
  with ZipFile(args.output,'w',ZIP_DEFLATED,compresslevel=6) as z:
   for f in sorted(root.rglob('*')):

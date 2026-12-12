@@ -14,6 +14,7 @@
  */
 
 import { createInterface } from 'node:readline';
+import {randomUUID} from 'node:crypto';
 import { createClient } from './lib/hub.mjs';
 
 import { readFileSync, statSync } from 'node:fs';
@@ -22,9 +23,13 @@ import { importParts, saveParts, findParts, matchingCards, listCards, classes, p
 import { ensureSettings } from './lib/settings-start.mjs';
 
 import { rules, designTool, designSession } from './lib/design.mjs';
+import {guidance,handbookTool,readChapter} from './lib/handbook.mjs';
 const design=designSession(getHub);
 const SERVER_NAME = 'eda-ai-router';
-const SERVER_VERSION = '1.2.0';
+const SERVER_VERSION = '0.64.3';
+const skillReceipt=randomUUID();
+let delivered=false,acknowledged=false;
+const connectTool={name:'eda_connect',description:'接入必调。先空参数取完整工作流程与 receipt，再用 {receipt} 回传以启用本会话写板。无需 EDA 在线即可领取手册；随后用 eda_connection 检查扩展。',inputSchema:{type:'object',properties:{receipt:{type:'string'}},additionalProperties:false}};
 
 // 中枢连一次就复用，避免每个工具调用都重连
 let hub = null;
@@ -34,9 +39,11 @@ function getHub() {
 }
 
 const TOOLS = [
- designTool,
+ {...designTool,description:designTool.description+' 开始前读 eda_handbook(workflow)。布局和布线分别查 layout、routing，PCB 图元/层/走线查 pcb。'},
+ handbookTool,
+ connectTool,
  {name:'eda_settings',description:'读取画板默认值、返回本机设置页，或保存参考图数与复查轮数。Key 只在设置页输入。',inputSchema:{type:'object',properties:{references:{type:'integer',minimum:2,maximum:10},reviews:{type:'integer',minimum:1,maximum:10}},additionalProperties:false}},
-	{name:'eda_connection',description:'检查扩展与器件顾问配置',inputSchema:{type:'object',properties:{}}},
+	{name:'eda_connection',description:'首次接入调用，返回扩展状态、设计规则与手册入口。'+guidance,inputSchema:{type:'object',properties:{}}},
 	{name:'eda_select_part',description:'向器件顾问询问选型。给出用途、电气约束和检索关键词，返回详细报告和证据。',inputSchema:{type:'object',required:['question','keywords'],properties:{question:{type:'string'},keywords:{type:'array',minItems:1,maxItems:4,items:{type:'string'}}}}},
 	{name:'eda_import_library',description:'合并用户提供的元件库。可传本机 CSV/JSON 文件路径，或附件内容与格式。识别型号、立创编号、封装或 name/code/footprint。',inputSchema:{type:'object',properties:{filePath:{type:'string'},content:{type:'string'},format:{enum:['csv','json']}}}},
 	{name:'eda_find_parts',description:'按立创编号、关键词或类别快速查找。category/subtype 使用分类索引，已知单价优先从低到高。indexOnly 返回分类和数量。',inputSchema:{type:'object',properties:{keywords:{type:'array',items:{type:'string'}},category:{type:'string'},subtype:{type:'string'},indexOnly:{type:'boolean'}}}},
@@ -70,11 +77,6 @@ const TOOLS = [
 			'判断布局、找重叠、确认画到哪一步，都先读这个，不要靠猜。',
 		inputSchema: { type: 'object', properties: {} },
 	},
-	{
-		name: 'eda_open_workbench',
-		description: '打开虚拟工作台窗口，让人在里边看布局、拖器件。',
-		inputSchema: { type: 'object', properties: {} },
-	},
 ];
 
 function send(message) {
@@ -86,16 +88,35 @@ function textResult(text, isError = false) {
 }
 
 async function callTool(name, args) {
+	if(!acknowledged&&(name==='eda_design'&&!['status','search'].includes(args.action)||name==='eda_call'&&!/\.(get|is|search|list|check)[^.]*$/i.test(args.path||''))){
+		throw Error('请先调用 eda_connect({}) 读取画板技能，再用 eda_connect({receipt: 返回值}) 确认同一会话收到规则。');
+	}
 	switch (name) {
+		case 'eda_connect': {
+			if(args.receipt!==undefined){
+				if(!delivered||args.receipt!==skillReceipt)throw Error('技能回执与本会话不匹配，请重新调用 eda_connect({})。');
+				acknowledged=true;
+				return textResult(JSON.stringify({acknowledged,version:SERVER_VERSION,next:'eda_connection，然后 eda_design status'}));
+			}
+			delivered=true;
+			return textResult(JSON.stringify({version:SERVER_VERSION,receipt:skillReceipt,acknowledged,rules,guidance,workflow:readChapter(),chapters:['workflow','layout','routing','pcb','diagnostics'],next:'用本次返回的 receipt 再调用 eda_connect。'}));
+		}
 		case 'eda_settings': {
    if(Object.keys(args).length)setPreferences(args);
    return textResult(JSON.stringify({defaults:preferences(),advisorUrl:'http://127.0.0.1:49632/#config',settingsUrl:'http://127.0.0.1:49632/#general'}));
   }
-  case 'eda_design': return textResult(JSON.stringify(await design.step(args)));
+  case 'eda_handbook': return textResult(readChapter(args.chapter));
+  case 'eda_design': {
+   if(args.action==='preview')await ensureSettings();
+   const result=await design.step(args);
+   return textResult(JSON.stringify(args.action==='status'?{...result,guidance,handbook:['workflow','layout','routing','pcb','diagnostics']}:result));
+  }
 		case 'eda_connection': {
-			const info=await getHub().call('ping');
+			let info;
+			try{info=await getHub().call('ping');}
+			catch(error){return textResult(JSON.stringify({connector:'jlceda-competition',extensionOnline:null,extensionVersion:null,error:error.message,guidance,handbook:'eda_handbook',next:'在 EDA 扩展菜单测试本地连接，再调用 eda_connection。'}),true);}
 			const advisor=info.commands?.includes('advisor-status') ? await getHub().call('advisor-status') : {detail:'请导入 0.56.0 或更新版本'};
-			return textResult(JSON.stringify({connector:'jlceda-competition',extensionOnline:true,extensionVersion:info.version,extensionId:info.extensionId,acceptanceAvailable:info.commands?.includes('board-acceptance'),outlineAvailable:info.commands?.includes('board-outline'),settingsUrl:'http://127.0.0.1:49632/#config',rules,advisor,libraryPath}));
+			return textResult(JSON.stringify({connector:'jlceda-competition',extensionOnline:true,extensionVersion:info.version,extensionId:info.extensionId,acceptanceAvailable:info.commands?.includes('board-acceptance'),copperAvailable:info.commands?.includes('board-copper'),outlineAvailable:info.commands?.includes('board-outline'),settingsUrl:'http://127.0.0.1:49632/#config',rules,guidance,handbook:'eda_handbook',advisor,libraryPath}));
 		}
 		case 'eda_select_part': {
 			if (!Array.isArray(args.keywords) || !args.keywords.length) throw Error('需要器件关键词');
@@ -145,10 +166,6 @@ async function callTool(name, args) {
 			const data = await design.scene();
 			return textResult(JSON.stringify(data));
 		}
-		case 'eda_open_workbench': {
-			const data = await getHub().call('open-workbench');
-			return textResult(JSON.stringify(data));
-		}
 		default:
 			return textResult(`没有这个工具：${name}`, true);
 	}
@@ -160,7 +177,7 @@ async function handle(message) {
 		return { jsonrpc: '2.0', id, result: {
 			protocolVersion: '2024-11-05',
 			capabilities: { tools: {} },
-			instructions: rules+' 用户当前默认值：'+JSON.stringify(preferences())+'。主平台负责设计与画板。选型先向 eda_select_part 提供约束，用户发来的器件库用 eda_import_library 合并。',
+			instructions: connectTool.description+'\n'+guidance+'\n'+rules+' 用户当前默认值：'+JSON.stringify(preferences())+'。\n'+readChapter('workflow'),
 			serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
 		} };
 	}

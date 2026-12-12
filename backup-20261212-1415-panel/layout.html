@@ -21,7 +21,7 @@ async function load(approve){
    const pose=q=>q.x+', '+q.y+' / '+q.rotation+'°',tr=document.createElement('tr');
    for(const value of [p.ref||p.id,pose(d.parts[i]),pose(p),p.locked?'固定':moves.has(p.id)?'待同步':'原位']){const td=document.createElement('td');td.textContent=value;tr.append(td);}body.append(tr);
   }
-  button.disabled=d.status!=='pending';note.textContent=({pending:'等待确认',approved:'布局已确认，可返回主平台同步',applied:'布局已同步',applying:'正在同步或需要重新预览'})[d.status]||'已失效';
+  button.disabled=d.status!=='pending';note.textContent=({readonly:'当前 PCB，只读查看',stale:'画布已变化，请重新预览',superseded:'已被新的草案取代',pending:'等待确认',approved:'布局已确认，可返回主平台同步',applied:'布局已同步',applying:'正在同步或需要重新预览'})[d.status]||'已失效';
  }catch(e){note.textContent=e.message;}
 }
 button.onclick=()=>load(true);load(false);

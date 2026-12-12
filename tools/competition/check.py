@@ -13,9 +13,9 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0));httpport=sock.getsockname()[1]
  launcher=r/'bridge/http-start.mjs'
- launcher.write_text(launcher.read_text(encoding='utf8').replace('49635',str(httpport)),encoding='utf8')
+ launcher.write_text(launcher.read_text(encoding='utf8').replace('49640',str(httpport)),encoding='utf8')
  for name in ['http-mcp.mjs','settings-server.mjs','lib/settings-start.mjs','dev-server.mjs','lib/hub.mjs']:
-  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49635',str(httpport)).replace('49631',str(port)).replace('49632',str(panelport))
+  f=r/'bridge/tools'/name;s=f.read_text(encoding='utf8').replace('49640',str(httpport)).replace('49631',str(port)).replace('49632',str(panelport))
   if name=='http-mcp.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID+'.http',String(process.pid));setTimeout(()=>process.exit(),40000).unref();"
   if name=='settings-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID+'.panel',String(process.pid));setTimeout(()=>process.exit(),30000).unref();"
   if name=='dev-server.mjs':s+="\nimport {writeFileSync} from 'node:fs';writeFileSync(process.env.TEST_PID,String(process.pid));setTimeout(()=>process.exit(),25000).unref();"
@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   msgs=[{'id':1,'method':'initialize'},{'id':2,'method':'tools/list'},{'id':3,'method':'tools/call','params':{'name':'eda_find_parts','arguments':{}}}]
   response=run([svr['command'],*svr['args']],''.join(json.dumps(dict(m,jsonrpc='2.0'))+'\n' for m in msgs))
   answers={m['id']:m['result'] for m in map(json.loads,response.splitlines())}
-  assert '从零画还是修改' in answers[1]['instructions']
+  assert '默认新建' in answers[1]['instructions']
   assert 'eda_design' in [t['name'] for t in answers[2]['tools']]
   assert 'eda_connection' in [t['name'] for t in answers[2]['tools']]
   import urllib.request
@@ -60,6 +60,17 @@ with tempfile.TemporaryDirectory(dir='work',prefix='contest check ') as tmp:
   rpc({'method':'notifications/initialized'},session)
   _,listing=rpc({'id':2,'method':'tools/list'},session)
   assert 'eda_settings' in [t['name'] for t in listing['result']['tools']]
+  def tool(i,name,args={}):
+   _,msg=rpc({'id':i,'method':'tools/call','params':{'name':name,'arguments':args}},session)
+   return msg['result']
+  assert tool(4,'eda_design',{'action':'begin'})['isError']
+  skill=json.loads(tool(5,'eda_connect')['content'][0]['text'])
+  assert '原理图' in skill['workflow'] and not skill['acknowledged']
+  assert tool(6,'eda_connect',{'receipt':'wrong'})['isError']
+  assert json.loads(tool(7,'eda_connect',{'receipt':skill['receipt']})['content'][0]['text'])['acknowledged']
+  for i,chapter in enumerate(['workflow','layout','routing','pcb','diagnostics']):
+   result=tool(8+i,'eda_handbook',{'chapter':chapter})
+   assert not result['isError'] and len(result['content'][0]['text'])>600
   _,settings=rpc({'id':3,'method':'tools/call','params':{'name':'eda_settings','arguments':{}}},session)
   assert json.loads(settings['result']['content'][0]['text'])['defaults']=={'references':4,'reviews':2}
   with urllib.request.urlopen(urllib.request.Request(url,method='DELETE',headers={'Mcp-Session-Id':session})) as res:assert res.status==200

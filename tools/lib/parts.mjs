@@ -169,16 +169,24 @@ export function commitChanges(items){
  return {count:items.length};
 }
 
+const WRITER_TTL_MS=30*60*1000;
 export function claimWriter(owner){
  const db=database();db.exec('BEGIN IMMEDIATE');
  try{
   const old=stateGet('board-writer');
   if(old && old.owner!==owner){
    let alive=true;try{process.kill(old.pid,0);}catch(e){if(e.code==='ESRCH')alive=false;}
-   if(alive)throw Error('另一个平台正在处理此设计。请等主模型完成或取消任务');
+   const fresh=typeof old.heartbeatAt==='number' ? Date.now()-old.heartbeatAt<WRITER_TTL_MS : false;
+   if(alive&&fresh)throw Error('另一个平台正在处理此设计。请等主模型完成或取消任务');
   }
-  stateSet('board-writer',{pid:process.pid,owner});db.exec('COMMIT');
+  stateSet('board-writer',{pid:process.pid,owner,heartbeatAt:Date.now(),host:os.hostname()});db.exec('COMMIT');
  }catch(e){db.exec('ROLLBACK');throw e;}
+}
+export function heartbeatWriter(owner){
+ try{
+  const row=stateGet('board-writer');
+  if(row?.owner===owner)stateSet('board-writer',{...row,heartbeatAt:Date.now()});
+ }catch{}
 }
 export function releaseWriter(owner){
  database().prepare("DELETE FROM settings WHERE key='board-writer' AND json_extract(value,'$.owner')=?").run(owner);
