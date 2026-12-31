@@ -1,0 +1,12 @@
+{
+  "name": "dsh-jlceda-competition",
+  "version": "0.88.1",
+  "type": "module",
+  "main": "index.js",
+  "description": "嘉立创 EDA 专业版桌面连接器",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,172 @@
+<!doctype html><html lang="zh-CN" data-eda-host><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>设置 · AI 布线助手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef1f3;color:#172c35;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}main{max-width:880px;margin:5vh auto;padding:24px}h1{font-size:30px;margin:0 0 15px}h2{font-size:21px;margin:0 0 16px}nav,.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}nav{margin-bottom:18px}section{padding:24px;border:1px solid #c7d2d6;background:white;border-radius:12px}button,input,select,textarea{font:inherit;border:1px solid #aabcc3;border-radius:6px;padding:7px 11px}button{cursor:pointer;background:white;color:#153e4b}button[aria-pressed=true],.primary{background:#145865;color:white}button:disabled{opacity:.5;cursor:default}label{display:grid;gap:5px;margin:12px 0}input,select,textarea{max-width:100%}textarea{width:100%;resize:vertical}.hint,small{color:#52686f}article{border-top:1px solid #dee7ea;padding:10px 0;overflow-wrap:anywhere}article small{display:block}.chatmsg{white-space:pre-wrap;margin:.6em 0}.notice{min-height:1.5em;color:#7b3c17}#proposal{border-left:3px solid #44828a;padding-left:12px}#records{margin-top:15px}[hidden]{display:none!important}
+body{background:#f6f7fb;color:#232b42;font:14px/1.55 "Microsoft YaHei UI",system-ui,sans-serif}
+main{display:grid;grid-template-columns:144px minmax(0,1fr);grid-template-rows:auto 1fr auto auto;gap:0 20px;max-width:860px;margin:0 auto;padding:22px;align-items:start}
+h1{font-size:20px;padding-left:10px;grid-column:1;grid-row:1;margin:4px 0 17px}
+h2{font-size:18px;line-height:26px;margin-bottom:9px}
+nav{grid-column:1;grid-row:2 / 5;display:flex;flex-direction:column;flex-wrap:nowrap;gap:5px;align-items:stretch}
+nav button{background:none;border:0;text-align:left;border-radius:7px;padding:11px 13px;font-size:14px;color:#48536d}
+nav button:hover{background:#e9edf6}
+nav button[aria-pressed=true]{background:#e8e6fd;color:#503ab8;font-weight:600}
+section{grid-column:2;grid-row:1 / 3;width:100%;min-width:0;padding:21px 23px;border:1px solid #dfe3ee;border-radius:12px}
+#external,#notice{grid-column:2;margin:8px 0 0}
+#notice{color:#5f51b5}
+.hint,small{color:#646e82;font-size:13px}
+#general .row{display:flex;flex-direction:column;gap:0;align-items:stretch;margin:13px 0}
+#general .row label{margin:0;padding:13px 0;display:grid;grid-template-columns:minmax(112px,1fr) minmax(120px,162px);align-items:center;border-top:1px solid #edf0f5;font-weight:500}
+#general .row input,#general .row select{min-width:0;width:100%;border-color:#d8dcea;color:#253047;background:#fff;padding:7px 9px}
+#general details{margin-top:20px;color:#637086;cursor:pointer;font-size:12px}
+#general summary{padding:10px 0;border-top:1px solid #e3e6f0}
+#savePrefs,#petShow{background:#6451d7;color:white;border:0;padding:9px 19px}
+#companion .row{align-items:stretch;flex-direction:column}
+#companion .row button{text-align:left;padding:10px 14px}
+input:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #7564d7;outline-offset:2px}
+@media(max-width:560px){main{padding:12px;grid-template-columns:110px minmax(0,1fr);gap:0 9px}section{padding:14px}nav button{padding:9px 6px}#general .row label{grid-template-columns:1fr}}
+</style><main><h1>设置</h1><nav><button data-tab="companion" hidden>桌宠</button><button data-tab="general">画板设置</button><button data-tab="config">器件顾问设置</button><button data-tab="library">器件保存</button><button data-tab="chat">对话保存器件</button></nav><section id="companion" hidden>
+<h2>桌宠</h2>
+<p class="hint">桌宠的昵称、大小、透明度、气泡时长、显示图层和自动显示统一使用右键桌宠「设置」的同一个原生窗口，不再维护第二套设置。</p>
+<div class="row"><button id="petShow">打开桌宠</button><button id="petPrefs">桌宠设置</button></div>
+<p class="hint">点击「桌宠设置」直接打开右键桌宠的设置窗口；单击桌宠查看进度，右键可选择动作、连接或设置。</p>
+</section>
+
+<section id="general" hidden><h2>画板设置</h2><details id="usage38"><summary>最近七天工具用量</summary><button id="refresh38" type="button">刷新统计</button><pre style="white-space:pre-wrap;line-height:1.7" id="usageRows">展开后读取本机统计</pre></details><div class="hint">设置后续设计的默认值。参考图含原理图和 PCB。</div><div class="row"><label>参考图数量<input id="references" type="number" min="2" max="10" required></label><label>板层数<select id="layers" required><option value="2">2 层（双面板）</option><option value="4">4 层</option><option value="6">6 层</option><option value="8">8 层</option></select></label><label><input type="checkbox" style="width:auto" id="interview870"> 开画前详细询问设计要求</label></div><fieldset style="border:1px solid #b9b3d2;border-radius:10px;margin:14px 0;padding:12px"><legend>写入校验与异常恢复</legend><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:10px"><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_rotationAuto">自动校正旋转方向</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_manualChanges">识别手动移动与删除</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_isolation">隔离异常元件</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_autoRecheck">自动复核未决放件</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_acceptActual">允许预览后接受画布状态</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_replaceOne">允许预览后单件补放</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_reconnect">断线后自动核对原窗口</label><label style="display:flex;align-items:center;gap:7px"><input style="width:16px;height:16px;margin:0" type="checkbox" id="safe_logDetails">详细恢复日志（本机）</label></div><p class="hint">允许恢复只会开放操作入口。使用 eda_design 的 placementRecovery 核验原页，接受和补放均需单项预览确认。断线不会自动重放写入。</p></fieldset><button id="savePrefs">保存画板设置</button><details><summary>查看内置工作流程 · 0.88.1</summary><p style="white-space:pre-line">连续画板与提问范围
+
+以下约定仅适用于用户交给本插件的 EDA 设计工作。只连接、查看状态或咨询不会自动创建或修改工程。遵守用户明确的范围、变更和停止指令，遵守客户端权限。
+
+1. 先读对话、工程树、物料、图纸和数据手册。仅在无法从中确定且缺失会阻止正确开工时，一次问齐必需的关键型号、目标工程名或要实现的功能。能由用途命名的新工程自动命名。已有信息不再问，用户没有指定型号时可按指标自主选型。禁止猜测关键引脚、极性和电压。
+2. 普通板不询问连接器摆放。根据板边、插拔空间、弯折半径、装配净距、受力与回流自主选边、定位置和方向。仅当具有外壳开孔、面板、固定对接件或等效的硬性结构约束，查遍资料仍无法确定位置或方向，且选错将影响装配时，集中问一次缺失坐标、基准或朝向。结构板已有足够信息也不问。等待必要信息时继续独立工作。
+3. 已给定的板框、层数、器件、封装、禁改项、固定件和工程目标优先。普通新板没给尺寸时依据器件实际外形和布线空间合理确定并记录。既有板先回读，不擅改板框。参考图数量按设置，交付固定两轮复查。不要为这些参数或阶段确认提问。分开记录用户要求、回读事实和设计假设，不能将推断写成用户确认。
+4. 按任务范围自行选型、核验原理图与网表、同步封装、设计板框与叠层、布局布线、覆铜、复查、修复、保存并回读。preview 后自行检查干涉、固定件和接口空间，校验通过直接 apply。根据 status.next 主动推进，进度汇报不中断工作，不问是否开始、是否继续或是否接受常规方案。
+5. 失败先回读已写入的结果，诊断后修复、有限重试或更换受支持的方法。避免重复写入和无限重试。局部受阻仍要完成其余可做的工作。不得绕过授权、删除未授权位号、移动锁定件、覆盖其他工程或自行下单。只有所有可推进工作已做完仍有实际阻塞时才报告阻塞原因、已完成项与恢复点。整板任务以网表、实测板框、零飞线、DRC、两轮复查、保存回读和 finish 真实回执为准，不伪造结果。</p></details></section>
+<section id="config" hidden><h2>器件顾问设置</h2><div id="state" class="hint"></div><label>服务商<select id="provider"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option></select></label><label>模型名称<input id="model" value="gpt-4.1-mini"></label><label>API Key<input type="password" autocomplete="off" id="key" spellcheck="false" placeholder="粘贴 Key，或从下方导入文件"></label><button type="button" id="paste">从剪贴板粘贴</button><label>导入 Key 文件（单行 TXT 或含 apiKey 的 JSON）<input id="keyfile" type="file" accept=".txt,.json"></label><button class="primary" id="save">保存器件顾问设置</button></section>
+<section id="library" hidden><h2>本地已存器件</h2><div class="row"><select id="cat" aria-label="类别"></select><select id="sub" aria-label="子类"></select><input id="q" aria-label="搜索" placeholder="搜索名称、立创编号或作用"><button id="search">查找</button><button id="export">导出筛选结果 TXT</button></div><p class="hint">已知人民币单价从低到高排列，待询价记录排在后面。</p><div id="records"></div><div class="row"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div></section>
+<section id="chat" hidden><h2>对话保存器件</h2><div id="thread" aria-live="polite"></div><label>库存操作<textarea id="input" rows="3" placeholder="告诉顾问要保存、改价或删除的器件，可一次输入多个立创编号。"></textarea></label><button class="primary" id="send">发送给器件顾问</button><div id="proposal" hidden><h3>待写入的变更</h3><div id="changes"></div><button class="primary" id="apply">确认写入</button> <button id="cancel">取消</button></div></section>
+<p id="external" hidden><a href="#" target="_blank" rel="noreferrer">在浏览器打开此项设置</a></p><p class="notice" id="notice" role="status"></p></main><script>
+const $=id=>document.getElementById(id);
+const say=text=>{$('notice').textContent=text;};
+// The packaged copy uses the private EDA host channel. The loopback page uses same-origin HTTP.
+const embedded=document.documentElement.hasAttribute('data-eda-host');
+async function hostRequest(route,data){
+ const payload={route,data};
+ if(typeof eda!=='undefined' && eda.sys_MessageBus?.rpcCall){
+  return eda.sys_MessageBus.rpcCall('eda-ai-router.settings.v1',payload,route==='/chat'?125000:10000);
+ }
+ if(window.parent===window)throw Error('请从嘉立创 EDA 的设置菜单打开此页');
+ const channel=new MessageChannel();
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{channel.port1.close();reject(Error('EDA 未响应，请重新打开设置。'));},route==='/chat'?125000:10000);
+  channel.port1.onmessage=({data:reply})=>{clearTimeout(timer);channel.port1.close();reply.error?reject(Error(reply.error)):resolve(reply.value);};
+  let origin='*';
+  try{const ref=new URL(document.referrer).origin;if(ref!=='null')origin=ref;}catch{}
+  window.parent.postMessage({source:'eda-ai-router',type:'settings',payload},origin,[channel.port2]);
+ });
+}
+async function api(route,data={}){
+ if(embedded)return hostRequest(route,data);
+ const r=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ const result=await r.json();if(!r.ok)throw Error(result.error||'请求失败');return result;
+}
+function action(fn){return async()=>{try{say('');await fn();}catch(e){say(e.message);}};}
+let offset=0,index=[],token=null,history=[],seq=0;
+function options(el,values,all){const old=el.value;el.replaceChildren(new Option(all,''),...values.map(v=>new Option(v,v)));if(values.includes(old))el.value=old;}
+function categories(){options($('cat'),[...new Set(index.map(c=>c.category))],'全部类别');options($('sub'),[...new Set(index.filter(c=>!$('cat').value||c.category===$('cat').value).map(c=>c.subtype))],'全部子类');}
+function filter(){return {category:$('cat').value,subtype:$('sub').value,query:$('q').value.trim()};}
+async function list(){
+ const n=++seq;const data=await api('/list',{...filter(),offset,limit:21});if(n!==seq)return;
+ index=data.classes;categories();$('records').replaceChildren();
+ for(const row of data.rows.slice(0,20)){const a=document.createElement('article'),label=document.createElement('small');label.textContent=row.category+' / '+row.subtype;a.append(label,document.createTextNode(row.line));$('records').append(a);}
+ if(!data.rows.length)$('records').textContent='暂无匹配器件。';
+ $('prev').disabled=offset===0;$('next').disabled=data.rows.length<=20;$('page').textContent='第 '+(offset/20+1)+' 页';
+}
+async function status(){
+ const d=await api('/status');if(edited)return;$('state').textContent=d.configured?'已配置 '+d.provider+' / '+d.model+'，同一服务商可留空沿用 Key。':'尚未配置 Key。';
+ if(d.provider)$('provider').value=d.provider;if(d.model)$('model').value=d.model;
+}
+let edited=false;
+for(const id of ['provider','model','key'])$(id).addEventListener('input',()=>{edited=true;});
+for(const b of document.querySelectorAll('[data-tab]'))b.onclick=action(async()=>{
+ for(const t of document.querySelectorAll('[data-tab]')){const active=t===b;$(t.dataset.tab).hidden=!active;t.setAttribute('aria-pressed',String(active));}
+ $('external').hidden=true;
+ if(embedded){
+  const tab=b.dataset.tab;
+  const receive=function(ev){
+   if(ev.source!==window.parent||ev.data?.type!=='connection'||ev.data?.source!=='eda-ai-router-host')return;
+   const url=ev.data.payload?.settingsUrl;
+   if(!['http://127.0.0.1:43257','http://127.0.0.1:43267','http://127.0.0.1:43277','http://127.0.0.1:43287'].includes(url)){$('external').hidden=true;return}
+   $('external').firstElementChild.href=url+'/#'+tab;$('external').hidden=false;
+  };
+  if(window.edaLink76)window.removeEventListener('message',window.edaLink76);
+  window.edaLink76=receive;window.addEventListener('message',receive);
+  window.parent.postMessage({source:'eda-ai-router',type:'ready'},'*');
+ }
+ if(b.dataset.tab==='companion')await petStatus('/pet-get');
+ if(b.dataset.tab==='config')await status();
+ if(b.dataset.tab==='general'){ $('savePrefs').disabled=true;await loadPrefs();$('savePrefs').disabled=false; }
+ if(b.dataset.tab==='library'){offset=0;await list();}
+});
+$('external').hidden=true;
+$('paste').onclick=action(async()=>{
+ try{
+  const text=(await navigator.clipboard.readText()).trim();
+  if(!text || /\s/.test(text))throw Error();
+  $('key').value=text;edited=true;say('Key 已填入，请保存器件顾问设置。');
+ }catch{$('key').focus();say('请在 Key 输入框按 Ctrl+V 或右键粘贴，也可选择 Key 文件。');}
+});
+$('key').addEventListener('keydown',e=>e.stopPropagation());
+$('key').addEventListener('paste',e=>{e.stopPropagation();const value=e.clipboardData?.getData('text/plain');if(value){e.preventDefault();$('key').setRangeText(value.trim(),$('key').selectionStart,$('key').selectionEnd,'end');edited=true;}});
+$('provider').onchange=()=>{$('model').value=$('provider').value==='openai'?'gpt-4.1-mini':'deepseek-flash';edited=true;};
+$('keyfile').onchange=action(async()=>{
+ const f=$('keyfile').files[0];$('keyfile').value='';if(!f)return;
+ if(f.size>65536)throw Error('请选择小于 64 KB 的 TXT 或 JSON 文件');
+ let d={apiKey:(await f.text()).trim()};
+ if(/\.json$/i.test(f.name)){try{d=JSON.parse(d.apiKey);}catch{throw Error('JSON 格式错误');}}
+ else if(!/\.txt$/i.test(f.name))throw Error('请选择 TXT 或 JSON 文件');
+ if(typeof d?.apiKey!=='string'||!d.apiKey.trim()||/\s/.test(d.apiKey.trim()))throw Error('需要单行 apiKey');
+ if(d.provider&&!['deepseek','openai'].includes(d.provider))throw Error('服务商无效');
+ if(d.provider&&d.provider!==$('provider').value){$('provider').value=d.provider;$('provider').onchange();}
+ edited=true;if(d.model)$('model').value=d.model;$('key').value=d.apiKey.trim();say('Key 已读入，点击保存设置生效。');
+});
+$('save').onclick=action(async()=>{const saved=await api('/save',{provider:$('provider').value,model:$('model').value,apiKey:$('key').value});if(!saved?.configured)throw Error('未确认保存，请重试');$('key').value='';edited=false;$('state').textContent='已配置 '+saved.provider+' / '+saved.model;say('器件顾问设置已保存');});
+$('cat').onchange=action(async()=>{$('sub').value='';categories();offset=0;await list();});
+$('sub').onchange=$('search').onclick=action(async()=>{offset=0;await list();});
+$('prev').onclick=action(async()=>{offset=Math.max(0,offset-20);await list();});$('next').onclick=action(async()=>{offset+=20;await list();});
+$('export').onclick=action(async()=>{const lines=[],f=filter();let rows;do{({rows}=await api('/list',{...f,offset:lines.length,limit:100}));lines.push(...rows.map(r=>'['+r.category+'/'+r.subtype+'] '+r.line));}while(rows.length===100);const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/plain;charset=utf-8'}));a.download='器件库存.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);});
+function message(role,text){history.push({role,text});const p=document.createElement('p');p.className='chatmsg';p.textContent=(role==='user'?'你：':'顾问：')+text;$('thread').append(p);}
+$('send').onclick=action(async()=>{const question=$('input').value.trim();if(!question)return;
+ $('send').disabled=true;try{const d=await api('/chat',{question,history:history.slice(-6)});message('user',question);message('assistant',d.reply);$('input').value='';
+ token=d.token||null;$('proposal').hidden=!token;$('changes').replaceChildren();for(const op of d.preview){const p=document.createElement('p');p.textContent=(op.action==='delete'?'删除 ':'保存 ')+op.line;$('changes').append(p);}
+ }finally{$('send').disabled=!!token;}
+});
+async function finish(apply){if(!token)return;const id=token;token=null;try{const d=await api(apply?'/apply':'/cancel',{token:id});message('assistant',apply?'已写入 '+d.count+' 项库存变更。':'已取消本轮变更。');}finally{$('proposal').hidden=true;$('send').disabled=false;}}
+$('apply').onclick=action(()=>finish(true));$('cancel').onclick=action(()=>finish(false));
+async function showUsage38(){
+ const box=$('usageRows');
+ try{
+  const u=await api('/usage');
+  box.textContent=[u.period+' · '+u.calls+' 次调用 · '+u.errors+' 次失败或未通过 · '+u.duplicates+' 次相邻重复',
+  '工具回包 '+(u.bytes/1024).toFixed(1)+' KiB · 累计耗时 '+(u.ms/1000).toFixed(1)+' 秒',u.notice,'',
+  ...u.top.map(r=>r.action+'   '+r.calls+' 次 / '+r.errors+' 异常 / '+r.duplicates+' 重复 / '+(r.bytes/1024).toFixed(1)+' KiB')].join('\n');
+ }catch{box.textContent='请连接同版中枢后刷新'}
+}
+$('usage38').ontoggle=()=>{if($('usage38').open)showUsage38()};
+$('refresh38').onclick=showUsage38;
+const safetyKeys=["rotationAuto","manualChanges","isolation","autoRecheck","acceptActual","replaceOne","reconnect","logDetails"];
+async function loadPrefs(){const p=await api('/preferences');for(const k of safetyKeys)$('safe_'+k).checked=!!p.safety?.[k];$('references').value=p.references;$('interview870').checked=!!p.interview;const lv=String(p.layers||2);$('layers').value=[...$('layers').options].some(o=>o.value===lv)?lv:'2';}
+async function petStatus(route,data={}){
+ const p=await api(route,data);
+ const auto=$('petAuto');if(auto)auto.checked=p.enabled;
+ const hint=$('petHint');if(hint)hint.textContent=p.native?'已连接。桌宠显示在 EDA 右下角。':p.online?'本机连接器已就绪。':'等待同版连接器。请启动 0.88.1 连接器。';
+ return p;
+}
+if(embedded){
+ const button=document.querySelector('[data-tab="companion"]');button.hidden=false;
+ const auto=$('petAuto');if(auto)auto.onchange=action(async()=>{await petStatus('/pet-auto',{enabled:auto.checked});say('已保存，下次启动 EDA 时生效。')});
+ $('petShow').onclick=action(async()=>{await petStatus('/pet-show');say('已请求打开桌宠。')});
+ $('petPrefs').onclick=action(async()=>{const p=await petStatus('/pet-settings');if(!p.online)throw Error('本机连接器未就绪，请先运行同版安装入口。');say('已打开桌宠设置窗口。')});
+ button.click();
+}
+const initialTab=location.hash.slice(1)||(!embedded?'general':'');
+if(['general','config','library','chat'].includes(initialTab))document.querySelector('[data-tab="'+initialTab+'"]').click();
+$('savePrefs').onclick=action(async()=>{await api('/preferences/save',{references:$('references').valueAsNumber,interview:$('interview870').checked,layers:Number($('layers').value),safety:Object.fromEntries(safetyKeys.map(k=>[k,$('safe_'+k).checked]))});say('默认值已保存，后续画板将自动采用。');});
+</script></html>

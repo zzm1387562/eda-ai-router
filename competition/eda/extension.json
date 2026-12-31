@@ -1,0 +1,87 @@
+{
+  "name": "eda-ai-router",
+  "uuid": "6f9852cc07e64c5098e663e711afbd7a",
+  "displayName": "AI 布线助手",
+  "description": "连接 AI 设计电路板。工作流程随扩展分发，普通板自主布局，按回读结果持续复查。",
+  "version": "0.88.1",
+  "publisher": "zzm1387562",
+  "engines": {
+    "eda": "^3.2.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "extension-store",
+    "url": ""
+  },
+  "categories": "Other",
+  "keywords": [
+    "Tool",
+    "Routing"
+  ],
+  "images": {
+    "logo": "./images/logo.png"
+  },
+  "homepage": "https://github.com/zzm1387562/eda-ai-router",
+  "bugs": "https://github.com/zzm1387562/eda-ai-router/issues",
+  "activationEvents": {
+    "onStartupFinished": true
+  },
+  "entry": "./dist/index",
+  "dependentExtensions": {},
+  "headerMenus": {
+    "home": [
+      {
+        "id": "aiRouterHome",
+        "title": "AI 布线助手",
+        "menuItems": [
+          {
+            "id": "showPethome",
+            "title": "打开桌宠",
+            "registerFn": "showPet"
+          },
+          {
+            "id": "openAssistantHome",
+            "title": "设置",
+            "registerFn": "openAssistant"
+          }
+        ]
+      }
+    ],
+    "sch": [
+      {
+        "id": "aiRouterSch",
+        "title": "AI 布线助手",
+        "menuItems": [
+          {
+            "id": "showPetsch",
+            "title": "打开桌宠",
+            "registerFn": "showPet"
+          },
+          {
+            "id": "openAssistantSch",
+            "title": "设置",
+            "registerFn": "openAssistant"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "aiRouterPcb",
+        "title": "AI 布线助手",
+        "menuItems": [
+          {
+            "id": "showPetpcb",
+            "title": "打开桌宠",
+            "registerFn": "showPet"
+          },
+          {
+            "id": "openAssistantPcb",
+            "title": "设置",
+            "registerFn": "openAssistant"
+          }
+        ]
+      }
+    ]
+  }
+}

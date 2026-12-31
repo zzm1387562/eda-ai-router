@@ -1,0 +1,10 @@
+/build/
+/test880/
+/.cache/
+*.sqlite*
+*.xlsx
+*.log
+.env*
+stock880.json
+*.exe
+*.zip
