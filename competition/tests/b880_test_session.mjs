@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,readFileSync,mkdirSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const dir=mkdtempSync(resolve('test880/epoch-'));
+Object.assign(process.env,{LOCALAPPDATA:dir,APPDATA:dir,EDA_PET_NO_WINDOW:'1'});
+const pet=join(dir,'eda-ai-router/pet-0762');
+mkdirSync(pet,{recursive:true});
+const load=p=>import(pathToFileURL(resolve('build/AI布线助手-0.88.1/bridge',p)));
+const s=await load('pet/session.mjs'),b=await load('tools/lib/pet.mjs');
+s.initializeClient('Codex');s.bindClient(true);assert(s.readActive()?.label==='Codex');
+const file=k=>join(pet,k);
+const pause=()=>new Promise(r=>setTimeout(r,15));
+const read=()=>JSON.parse(readFileSync(file('state.json'),'utf8'));
+const action=(action,f)=>b.withPet('eda_design',{action},async()=>{b.petStart();await f();return {content:[{type:'text',text:'{}'}]}});
+await action('trace',async()=>{
+ assert.equal(read().phase,'run');const a=read().token;
+ await pause();writeFileSync(file('epoch40'),String(Date.now()));assert.equal(s.readActive(),null);
+ s.touchClient();assert.equal(s.readActive(),null);
+ await pause();s.bindClient(true);assert.equal(s.readActive().label,'Codex');
+ await action('netplan',async()=>{assert.notEqual(read().token,a)});
+ const t=read().token;
+ await pause();assert.equal(read().token,t);
+});
+const old=read().token;
+await action('trace',async()=>{await pause();writeFileSync(file('epoch40'),String(Date.now()))});
+assert.notEqual(read().token,old);assert.equal(read().phase,'run');assert(read().at<Number(readFileSync(file('epoch40'))));
+console.log('PASS session boundary invalidates binding, delayed result ignored, fresh client accepted');

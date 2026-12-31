@@ -1,0 +1,50 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'), path=require('node:path');
+const {pathToFileURL}=require('node:url');
+const root=path.resolve(process.argv[2]||'build/AI布线助手-0.88.1');
+const home=fs.mkdtempSync(path.resolve('test880/platforms-'));
+Object.assign(process.env,{USERPROFILE:home,HOME:home,LOCALAPPDATA:home,APPDATA:home,EDA_ROUTER_NO_TASK:'1',EDA_PET_NO_WINDOW:'1',EDA_PARTS_DIR:home});
+assert.equal(require('node:os').homedir(),home);
+async function test(){
+ const setup=require(path.join(root,'codex-setup.cjs'));
+ const install=require(path.join(root,'install.cjs'));
+ for(const [cmd,op] of [['安装到 Codex','codex-setup.cjs'],['安装到 WorkBuddy','install.cjs" WorkBuddy'],['安装到 DeepSeek','install.cjs" DeepSeek'],['安装到豆包','install.cjs" Doubao'],['连接自检','check-connection.cjs'],['打开桌宠','open-pet.cjs']]){
+  assert(fs.readFileSync(path.join(root,cmd+'.cmd'),'utf8').includes(op),cmd);
+ }
+ const server=install.installPayload();
+ assert.deepEqual(server,setup.installPayload());
+ assert(setup.deploy.startsWith(home));
+ const load=f=>import(pathToFileURL(path.join(setup.deploy,f)));
+ const {origin,pluginText}=await load('tools/lib/plugin.mjs');
+ const ext=JSON.parse(pluginText('extension.json'));
+ assert.equal(ext.version,'0.88.1');
+ assert.equal(origin.version,ext.version);assert.equal(origin.connectorVersion,ext.version);
+ const js=pluginText('dist/index.js');
+ assert(js.includes(origin.policyId)&&js.includes('"version":"0.88.1"')&&!js.includes('"version":"0.76.2"'));
+ console.log('PASS four installers, pet launcher, self-check, matching EEXT and MCP 0.88.1');
+ const dir=path.join(home,'.workbuddy'),file=path.join(dir,'mcp.json');
+ fs.mkdirSync(dir);const entry='jlceda-competition';
+ const put=config=>fs.writeFileSync(file,JSON.stringify(config));
+ const current=()=>JSON.parse(fs.readFileSync(file,'utf8')).mcpServers;
+ put({mcpServers:{extra:{command:'keep'}}});
+ install.configureWorkBuddy(server);
+ const w=current();assert.equal(w.extra.command,'keep');assert.equal(w[entry].command,server.command);
+ assert.equal(w[entry].args.at(-1),'--pet-client=workbuddy');
+ assert(fs.readdirSync(dir).some(f=>f.endsWith('.bak')));
+ install.configureWorkBuddy(server);
+ put({mcpServers:{[entry]:{type:'stdio',command:'keep',args:[]}}});
+ assert.throws(()=>install.configureWorkBuddy(server),/自定义/);assert.equal(current()[entry].command,'keep');
+ assert(install.knownHttp({type:'http',url:'http://127.0.0.1:43255/mcp/'+'a'.repeat(64)+'/workbuddy'}));
+ console.log('PASS WorkBuddy registration, backup, idempotence, custom registration protected');
+ const plugin=await load('DeepSeek-plugin/index.js');let record;
+ plugin.apply({mcpManager:{register:(n,config)=>record={n,...config}}});
+ assert.equal(record.n,entry);assert.equal(record.command,server.command);
+ assert.deepEqual(record.args,[...server.args,'--pet-client=deepseek']);
+ console.log('PASS DeepSeek Harness simulated register and versioned path');
+ const d=install.syncDoubaoStable();
+ assert(fs.existsSync(d.command)&&fs.existsSync(d.args[0])&&d.args[1]==='--pet-client=doubao');
+ assert(fs.readFileSync(d.infoFile,'utf8').includes('0.88.1'));
+ assert.deepEqual(install.syncDoubaoStable(),d);
+ console.log('PASS Doubao fixed local path, local configuration instructions and repeated setup');
+}
+test().catch(e=>{console.error(e);process.exitCode=1});
