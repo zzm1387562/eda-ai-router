@@ -1,0 +1,58 @@
+name: Contest build 0.88.1
+on:
+  workflow_dispatch:
+  push:
+    branches: [competition/public-0.88.1]
+    tags: [v0.88.1]
+    paths:
+      - 'competition/**'
+      - '.github/workflows/contest-881.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q tests
+      - run: python -m router.demo
+      - run: python competition/build.py
+      - run: python competition/check.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-contest
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            competition/build/EDA-AI-Router-v0.88.1-contest-win-x64.zip
+            competition/build/SHA256SUMS.txt
+  release:
+    if: github.ref == 'refs/tags/v0.88.1' && github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-contest
+      - name: Publish tested Windows package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create v0.88.1 --verify-tag \
+            EDA-AI-Router-v0.88.1-contest-win-x64.zip SHA256SUMS.txt \
+            --title 'AI 布线助手 0.88.1 · 四平台公开参赛版' \
+            --notes '下载 EDA-AI-Router-v0.88.1-contest-win-x64.zip 完整解压。选择 Codex、WorkBuddy、DeepSeek Harness 或豆包入口，再在嘉立创 EDA 导入同包扩展。扩展与连接器均为 0.88.1。公开版库存为空。首次注册说明与离线验收见仓库 README。 #嘉立创EDA AI生态热身赛'
